@@ -45,4 +45,6 @@ fi
 
 step "Applying migrations"
 uv run alembic upgrade head
+step "Seeding synthetic data"
+uv run python scripts/seed.py
 ok "Done"

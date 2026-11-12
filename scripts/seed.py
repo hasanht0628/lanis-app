@@ -1,0 +1,234 @@
+"""Seed SYNTHETIC development data.  Usage: make seed   (or: uv run python scripts/seed.py)
+
+Everything here is fictional: example.com emails, 555-01xx phone numbers, invented names.
+Deliberately NOT seeded (schema_decisions_v1_2.md #24):
+  * SSNs              - the encryption design is not decided; encrypted_ssn stays NULL
+  * policy_rules      - compliance rules must come from attorney-approved SOPs, never invented
+  * case_deadlines    - legal deadline rules must not be invented
+
+Idempotent: rows use fixed UUIDs; if the seed is already present the script does nothing.
+Refuses to run unless APP_ENV is local or test.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import uuid
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+from app.core.config import get_settings
+from app.db.models import Account, AgentDefinition, Case, Client, Consumer, User, UserRole
+from app.db.session import Database
+from app.services.user_roles import validate_roles
+
+_NAMESPACE = uuid.UUID("6f1c0a52-9d37-4c35-9a52-7f0a1d4c8e10")
+
+
+def seed_id(key: str) -> uuid.UUID:
+    """Stable id per seed row, so re-running the seed is a no-op."""
+    return uuid.uuid5(_NAMESPACE, key)
+
+
+# ---------------------------------------------------------------- clients
+# Mirrors the docs' own example: an original creditor sending CSV and a debt buyer sending
+# fixed-width YGC files, each with its own versioned mapping.
+CLIENTS = [
+    Client(
+        id=seed_id("client:northwind"),
+        name="Northwind Lending (Synthetic)",
+        client_type="original_creditor",
+        external_client_code="SYN-NWL",
+        config={"synthetic": True},
+        intake_config={
+            "format": "csv",
+            "mapping_version": "synthetic-csv-v1",
+            "has_header": True,
+            "delimiter": ",",
+            "field_map": {
+                "external_account_id": "account_number",
+                "consumer_legal_name": "borrower_name",
+                "opening_balance": "chargeoff_balance",
+                "charge_off_date": "chargeoff_date",
+            },
+        },
+    ),
+    Client(
+        id=seed_id("client:bluebird"),
+        name="Bluebird Receivables (Synthetic)",
+        client_type="debt_buyer",
+        external_client_code="SYN-BBR",
+        config={"synthetic": True},
+        intake_config={
+            "format": "ygc_fixed_width",
+            "mapping_version": "synthetic-ygc-v1",
+            "record_types": ["01", "02"],
+            "field_map": {
+                "external_account_id": {"record": "01", "start": 1, "length": 20},
+                "original_ygc_case_id": {"record": "01", "start": 21, "length": 15},
+                "consumer_legal_name": {"record": "02", "start": 1, "length": 40},
+            },
+        },
+    ),
+]
+
+# ---------------------------------------------------------------- users (one per role)
+USERS = [
+    ("firm.admin@example.com", "Synthetic Firm Admin", [UserRole.FIRM_ADMIN]),
+    ("attorney@example.com", "Synthetic Attorney", [UserRole.ATTORNEY, UserRole.REVIEWER]),
+    ("reviewer@example.com", "Synthetic Reviewer", [UserRole.REVIEWER]),
+    ("operator@example.com", "Synthetic Operator", [UserRole.OPERATOR]),
+    ("client.viewer@example.com", "Synthetic Client Viewer", [UserRole.CLIENT_VIEWER]),
+]
+
+# ---------------------------------------------------------------- consumers / accounts / cases
+# (key, client, legal name, dob, product, opening balance, case status)
+# lifecycle_stage stays at its documented default 'intake': the V1.2 docs define no other stages.
+PLACEMENTS = [
+    (
+        "c01",
+        "northwind",
+        "Avery Sample",
+        date(1980, 3, 14),
+        "credit_card",
+        "2450.00",
+        "intake_review",
+    ),
+    ("c02", "northwind", "Jordan Testcase", date(1975, 7, 2), "personal_loan", "8120.55", "active"),
+    (
+        "c03",
+        "northwind",
+        "Riley Placeholder",
+        date(1991, 11, 23),
+        "credit_card",
+        "610.10",
+        "paused",
+    ),
+    ("c04", "bluebird", "Morgan Fakename", date(1968, 1, 30), "credit_card", "3999.99", "active"),
+    (
+        "c05",
+        "bluebird",
+        "Casey Example",
+        date(1986, 9, 9),
+        "auto_deficiency",
+        "12750.00",
+        "intake_review",
+    ),
+    ("c06", "bluebird", "Quinn Synthetic", date(1994, 5, 17), "credit_card", "1200.00", "closed"),
+]
+
+CASE_ASSESSMENT_PROMPT = """\
+You are the Case Assessment Agent for a US debt-collection law firm.
+Summarise the facts of ONE case from the records you are given: parties, account, balances,
+documents present or missing, data-quality issues and open questions.
+Rules:
+- Use only the data provided. If something is missing or inconsistent, say so explicitly.
+- Do not give legal advice, decide compliance, or calculate legal deadlines.
+- Your output is a recommendation for attorney review; it never authorizes any action.
+- Refer to people and accounts by their IDs, never by SSN.
+(Draft seeded in Phase 2; finalised with the agent in Phase 3.)"""
+
+AGENT = AgentDefinition(
+    id=seed_id("agent:case_assessment:v1"),
+    stable_name="case_assessment",
+    version=1,
+    role_description="Reviews a single case and produces a structured, evidence-based assessment.",
+    system_prompt=CASE_ASSESSMENT_PROMPT,
+    # Bedrock model is chosen in Phase 3; capabilities are descriptive only (guide, Module 2).
+    model_config={"provider": "amazon_bedrock", "model_id": None},
+    allowed_capabilities=[],
+    active=False,  # activated in Phase 3 once prompt + model are final
+)
+
+
+def build_rows() -> list[list[object]]:
+    """Rows in insertion stages: parents before the rows that reference them."""
+    parents: list[object] = [*CLIENTS, AGENT]
+    consumers: list[object] = []
+    accounts: list[object] = []
+    cases: list[object] = []
+    for email, name, roles in USERS:
+        parents.append(
+            User(
+                id=seed_id(f"user:{email}"),
+                email=email,
+                display_name=name,
+                status="active",
+                roles=[str(role) for role in validate_roles(roles)],
+            )
+        )
+    for n, (key, client_key, name, dob, product, balance, status) in enumerate(PLACEMENTS, 1):
+        client_id = seed_id(f"client:{client_key}")
+        consumer_id, account_id = seed_id(f"consumer:{key}"), seed_id(f"account:{key}")
+        consumers.append(
+            Consumer(
+                id=consumer_id,
+                legal_name=name,
+                dob=dob,
+                encrypted_ssn=None,
+                contact_data={
+                    "emails": [f"{name.lower().replace(' ', '.')}@example.com"],
+                    "phones": [f"+1-202-555-01{n:02d}"],
+                },
+                identity_review_status="unverified",
+            )
+        )
+        accounts.append(
+            Account(
+                id=account_id,
+                client_id=client_id,
+                consumer_id=consumer_id,
+                external_account_id=f"SYN-{client_key.upper()}-{n:04d}",
+                product_code=product,
+                creditor_name=next(c.name for c in CLIENTS if c.id == client_id),
+                charge_off_date=date(2025, (n % 12) + 1, 15),
+                opening_balance=Decimal(balance),
+                current_balance=Decimal(balance),
+                data_quality_status="pending",
+            )
+        )
+        closed = status == "closed"
+        cases.append(
+            Case(
+                id=seed_id(f"case:{key}"),
+                client_id=client_id,
+                account_id=account_id,
+                case_number=f"SYN-{n:05d}",
+                status=status,
+                closed_at=datetime(2026, 10, 1, tzinfo=UTC) if closed else None,
+                closure_reason="synthetic_closed_example" if closed else None,
+                summary={"synthetic": True},
+            )
+        )
+    return [parents, consumers, accounts, cases]
+
+
+async def seed() -> int:
+    settings = get_settings()
+    if not settings.is_local:
+        print(f"Refusing to seed: APP_ENV={settings.app_env} (only local/test).", file=sys.stderr)
+        return 1
+    db = Database(settings.database)
+    try:
+        async with db.session() as session:
+            if await session.get(Client, CLIENTS[0].id) is not None:
+                print("Seed data already present - nothing to do.")
+                return 0
+            stages = build_rows()
+            for stage in stages:
+                session.add_all(stage)
+                await session.flush()
+            await session.commit()
+        counts: dict[str, int] = {}
+        for row in (row for stage in stages for row in stage):
+            table = row.__table__.name  # type: ignore[attr-defined]
+            counts[table] = counts.get(table, 0) + 1
+        print("Seeded synthetic data: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+        return 0
+    finally:
+        await db.dispose()
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(seed()))

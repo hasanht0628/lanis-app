@@ -26,3 +26,7 @@ class PermanentBusinessError(LanisError):
 
 class NotFoundError(PermanentBusinessError):
     """A requested record does not exist (or is not visible to the caller)."""
+
+
+class PermissionDeniedError(PermanentBusinessError):
+    """The caller is authenticated but not allowed to perform this action."""

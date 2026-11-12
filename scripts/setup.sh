@@ -4,7 +4,7 @@
 #
 # 1. checks prerequisites   2. creates .env with random dev passwords
 # 3. installs Python deps   4. starts Postgres + Temporal
-# 5. runs DB migrations     6. runs the smoke test
+# 5. runs DB migrations + seeds synthetic data     6. runs the smoke test
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib.sh
@@ -62,9 +62,10 @@ step "4/6 Starting Postgres + Temporal"
 scripts/services.sh up
 
 # ------------------------------------------------------------------------------------------
-step "5/6 Database migrations"
+step "5/6 Database migrations + synthetic seed data"
 uv run alembic upgrade head
 ok "Migrations applied"
+uv run python scripts/seed.py
 
 # ------------------------------------------------------------------------------------------
 step "6/6 Smoke test"

@@ -3,8 +3,8 @@
 AI-native debt collections law firm platform: **PydanticAI** agents, **Temporal** durable workflows,
 **PostgreSQL + pgvector**, **FastAPI**. Inference via **Amazon Bedrock**.
 
-> Status: **Phase 1 - local foundation** (Postgres, Temporal, FastAPI, worker, test workflow).
-> Database schema (Phase 2) and agents (Phase 3+) come next.
+> Status: **Phase 2 - database schema** done: the 35-table V1.2 schema, migrations, synthetic seed
+> data. Agents (Phase 3+) come next.
 > Architecture inputs: [docs/ai_law_firm_claude_code_architecture_v1_2/](docs/ai_law_firm_claude_code_architecture_v1_2/)
 
 ## How it fits together
@@ -75,9 +75,26 @@ make help          # everything
 
 ```bash
 make migrate       # apply migrations
-make reset-db      # drop + recreate the app DB 'lanis' (Temporal data kept)
+make seed          # load synthetic dev data (idempotent; local/test only)
+make reset-db      # drop + recreate the app DB 'lanis', migrate, seed (Temporal data kept)
 make reset-all     # wipe ALL local data (app + Temporal) and start fresh
 ```
+
+### Schema (V1.2)
+
+- **Source of truth:** [docs/ai_law_firm_v1_2_complete_schema.sql](docs/ai_law_firm_v1_2_complete_schema.sql),
+  with every deviation from the V1.2 docs explained in
+  [docs/schema_decisions_v1_2.md](docs/schema_decisions_v1_2.md).
+- **ORM models:** `app/db/models/` (one file per module). **Migrations:** `migrations/versions/`.
+- **Guard rails in the database:** `case_events` / `audit_events` are append-only; `users.roles`
+  only accepts known roles; document versions must point at their version-1 root; `updated_at`
+  is maintained by triggers; approvals are validated and locked by trigger.
+- **Equivalence test:** `make test-integration` builds one fresh database from the canonical SQL
+  and one from Alembic and fails on any difference (columns, types, nullability, defaults,
+  constraints, indexes, triggers, functions). To change the schema, update the canonical SQL,
+  the models and add a migration (`uv run alembic revision --autogenerate -m "..."`) together.
+- **Seed data** is synthetic only. SSNs, compliance policy rules and legal deadline rules are
+  deliberately left empty.
 
 ## Try the durable workflow
 
@@ -101,15 +118,17 @@ app/
   main.py            FastAPI app factory
   core/              config (env-driven), error types
   observability/     structured logging + PII redaction
-  db/                SQLAlchemy base, async session; models/ (Phase 2)
+  db/                SQLAlchemy base, async session; models/ = the 35 V1.2 tables
+  services/          business rules between API/agents and the DB (e.g. role assignment)
   api/               routes, dependencies, middleware, error handlers
   orchestration/     Temporal client, worker, registry, interceptors (not the server itself)
   workflows/         deterministic workflow code; contracts/ = payload models
   activities/        side effects (DB, LLM, network)
 migrations/          Alembic
 deploy/              Postgres init + Temporal schema/namespace scripts for compose
-scripts/             setup, services, reset, smoke test
-tests/               unit/, workflows/ (time-skipping), integration/ (needs services)
+scripts/             setup, services, reset, seed, smoke test
+tests/               unit/, workflows/ (time-skipping), integration/ (needs services;
+                     schema tests use throwaway lanis_scratch_* databases)
 ```
 
 ## Security notes
@@ -118,6 +137,8 @@ tests/               unit/, workflows/ (time-skipping), integration/ (needs serv
 - `.env` is git-ignored and created with random passwords; all service ports bind to `127.0.0.1`.
 - Logs are redacted (SSNs, long account numbers, credentials, sensitive keys) - but log IDs, not PII.
 - Error messages reach Temporal history and API responses: never include consumer data in them.
+- Production must connect the app as a **non-owner** DB role: a table owner can disable the
+  append-only triggers. Locally one role does both.
 
 ## Troubleshooting
 

@@ -14,6 +14,7 @@ dependencies = [
     "alembic>=1.20.1",
     "temporalio>=1.36.0,<2",
     "structlog>=26.1.0",
+    "pgvector>=0.4",
 ]
 
 [dependency-groups]
@@ -38,6 +39,10 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Migrations embed SQL copied verbatim from the canonical schema; keep it byte-identical.
+"migrations/versions/*.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate smoke smoke-worker test test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed smoke smoke-worker test test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -31,10 +31,13 @@ worker: ## Run the Temporal worker
 migrate: ## Apply database migrations
 	uv run alembic upgrade head
 
+seed: ## Load synthetic dev data (idempotent; local/test only)
+	uv run python scripts/seed.py
+
 psql: ## Open psql on the app database
 	docker compose exec postgres psql -U lanis -d lanis
 
-reset-db: ## Recreate the app database (keeps Temporal data)
+reset-db: ## Recreate the app database + migrate + seed (keeps Temporal data)
 	@./scripts/reset_db.sh
 
 reset-all: ## Delete ALL local data (app + Temporal) and start fresh
