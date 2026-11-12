@@ -1,0 +1,8 @@
+# Temporal dynamic config for LOCAL development (from temporalio/samples-server).
+# The AWS server will get its own reviewed config.
+limit.maxIDLength:
+  - value: 255
+    constraints: {}
+system.forceSearchAttributesCacheRefreshOnRead:
+  - value: true # Dev only - do not enable in production.
+    constraints: {}

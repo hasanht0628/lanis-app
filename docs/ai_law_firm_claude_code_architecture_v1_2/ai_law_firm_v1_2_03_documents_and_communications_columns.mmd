@@ -1,0 +1,112 @@
+erDiagram
+    direction LR
+    cases {
+        uuid id PK
+        uuid client_id FK
+        uuid account_id FK
+        string case_number
+        string lifecycle_stage
+        string status
+        timestamp opened_at
+        timestamp closed_at
+        string closure_reason
+        json summary
+        timestamp created_at
+        timestamp updated_at
+    }
+    documents {
+        uuid id PK
+        uuid case_id FK
+        uuid document_family_id FK
+        int version
+        string document_type
+        string title
+        string source_type
+        string storage_key
+        string sha256
+        string mime_type
+        string status
+        string created_by_actor_type
+        uuid created_by_actor_id
+        timestamp created_at
+    }
+    communications {
+        uuid id PK
+        uuid case_id FK
+        uuid ingestion_item_id FK
+        string channel
+        string direction
+        string subject
+        string content_storage_key
+        string body_excerpt
+        json sender_snapshot
+        json recipients_snapshot
+        uuid attachment_document_ids
+        string status
+        uuid created_by_execution_id FK
+        timestamp occurred_at
+        timestamp created_at
+    }
+    communication_deliveries {
+        uuid id PK
+        uuid communication_id FK
+        json recipient_snapshot
+        uuid integration_operation_id FK
+        string provider
+        string provider_job_id
+        string idempotency_key
+        int attempt_number
+        string status
+        string evidence_storage_key
+        timestamp submitted_at
+        timestamp delivered_at
+        timestamp created_at
+    }
+    ingestion_sources {
+        uuid id PK
+        string source_type
+        string display_name
+        uuid integration_id FK
+        json config
+        boolean enabled
+        string cursor_ref
+        timestamp last_synced_at
+        timestamp created_at
+    }
+    ingestion_items {
+        uuid id PK
+        uuid source_id FK
+        string external_id
+        string content_type
+        string raw_storage_key
+        string sha256
+        timestamp captured_at
+        timestamp received_at
+        timestamp physical_received_at
+        uuid matched_case_id FK
+        json candidate_matches
+        string match_status
+        string classification
+        string status
+        json metadata
+    }
+    integrations {
+        uuid id PK
+        string integration_type
+        string provider_name
+        string display_name
+        json config
+        string credential_secret_ref
+        boolean enabled
+        timestamp last_success_at
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    cases ||--o{ documents : relates
+    cases ||--o{ communications : relates
+    communications ||--o{ communication_deliveries : relates
+    ingestion_sources ||--o{ ingestion_items : relates
+    integrations ||--o{ ingestion_sources : relates
+    ingestion_items ||--o{ communications : relates
+    cases ||--o{ ingestion_items : relates

@@ -1,0 +1,132 @@
+# Local development services: Postgres (+pgvector) and a Temporal server with its UI.
+#
+#   make up      start everything and wait until healthy
+#   make down    stop (data is kept in the postgres-data volume)
+#
+# FastAPI and the Temporal worker are NOT here - they run natively with `uv` for hot reload.
+# On AWS, Postgres moves to RDS; Temporal runs on the app server pointed at RDS.
+#
+# All ports bind to 127.0.0.1 only, so nothing is exposed to your network.
+
+name: lanis
+
+x-temporal-db-env: &temporal-db-env
+  DB: postgres12
+  DB_PORT: "5432"
+  POSTGRES_SEEDS: postgres
+  POSTGRES_USER: temporal
+
+services:
+  # ------------------------------------------------------------------ Postgres 17 + pgvector
+  # One instance, three databases:
+  #   lanis                         application data (+ lanis_test for integration tests)
+  #   temporal, temporal_visibility Temporal's own persistence - never mixed with app data
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?run scripts/setup.sh to create .env}
+      POSTGRES_DB: postgres
+      # Read by deploy/postgres/init/01-create-databases.sh on first start
+      LANIS_DB_PASSWORD: ${LANIS_DB_PASSWORD:?run scripts/setup.sh to create .env}
+      TEMPORAL_DB_PASSWORD: ${TEMPORAL_DB_PASSWORD:?run scripts/setup.sh to create .env}
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=100"]
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Connects over TCP to the `lanis` database: during first-time init Postgres only listens
+      # on a unix socket, and the database only exists if the init scripts ran. (pg_isready alone
+      # reports healthy even when the init scripts never ran.)
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U postgres -d lanis -tAc 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ------------------------------------------------------------------ Temporal schema (one-off)
+  # Creates/upgrades Temporal's tables, then exits. Safe to re-run.
+  temporal-schema:
+    image: temporalio/admin-tools:1.32.2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *temporal-db-env
+      SQL_PASSWORD: ${TEMPORAL_DB_PASSWORD:?run scripts/setup.sh to create .env}
+    volumes:
+      - ./deploy/temporal/scripts:/scripts:ro
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/setup-schema.sh"]
+
+  # ------------------------------------------------------------------ Temporal server
+  temporal:
+    image: temporalio/server:1.32.2
+    restart: unless-stopped
+    depends_on:
+      temporal-schema:
+        condition: service_completed_successfully
+    environment:
+      <<: *temporal-db-env
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:?run scripts/setup.sh to create .env}
+      BIND_ON_IP: 0.0.0.0
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+      # NOTE: history shard count is fixed forever when a cluster is created. The image
+      # default (4) is fine locally; choose deliberately (e.g. 512) for the AWS cluster.
+    ports:
+      - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"
+    volumes:
+      - ./deploy/temporal/dynamicconfig:/etc/temporal/config/dynamicconfig:ro
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "7233"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # ------------------------------------------------------------------ Namespace (one-off)
+  temporal-namespace:
+    image: temporalio/admin-tools:1.32.2
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DEFAULT_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      # How long closed workflow histories are kept in Temporal. Legal records live in
+      # Postgres, not in Temporal history, so this can stay short.
+      NAMESPACE_RETENTION: 168h
+    volumes:
+      - ./deploy/temporal/scripts:/scripts:ro
+    entrypoint: ["/bin/sh"]
+    command: ["/scripts/create-namespace.sh"]
+
+  # ------------------------------------------------------------------ Temporal web UI
+  temporal-ui:
+    image: temporalio/ui:2.58.1
+    restart: unless-stopped
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+volumes:
+  postgres-data:

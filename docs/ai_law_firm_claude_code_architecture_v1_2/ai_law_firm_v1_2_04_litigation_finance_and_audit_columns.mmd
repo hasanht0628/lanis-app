@@ -1,0 +1,217 @@
+erDiagram
+    direction LR
+    clients {
+        uuid id PK
+        string name
+        string client_type
+        json intake_config
+    }
+    cases {
+        uuid id PK
+
+        uuid client_id FK
+        uuid account_id FK
+        string case_number
+        string lifecycle_stage
+        string status
+        timestamp opened_at
+        timestamp closed_at
+        string closure_reason
+        json summary
+        timestamp created_at
+        timestamp updated_at
+    }
+    accounts {
+        uuid id PK
+
+        uuid client_id FK
+        uuid consumer_id FK
+        string external_account_id
+        string original_ygc_case_id
+        string product_code
+        string creditor_name
+        date charge_off_date
+        decimal opening_balance
+        string currency
+        decimal current_balance
+        timestamp balance_verified_at
+        string data_quality_status
+        json extra_data
+        timestamp created_at
+        timestamp updated_at
+    }
+    lawsuits {
+        uuid id PK
+
+        uuid case_id FK
+        string court_name
+        string court_identifier
+        string jurisdiction
+        string court_case_number
+        timestamp filed_at
+        string status
+        string plaintiff_snapshot
+        string defendant_snapshot
+        uuid assigned_attorney_id
+        json metadata
+        timestamp created_at
+        timestamp updated_at
+    }
+    court_activities {
+        uuid id PK
+
+        uuid lawsuit_id FK
+        string activity_type
+        string description
+        string status
+        timestamp event_at
+        uuid document_id FK
+        string external_reference
+        int event_schema_version
+        string verification_status
+        json metadata
+        string actor_type
+        uuid actor_id
+        timestamp created_at
+    }
+    judgments {
+        uuid id PK
+
+        uuid lawsuit_id FK
+        date judgment_date
+        decimal amount
+        decimal remaining_balance
+        decimal interest_rate
+        string status
+        date expiration_date
+        date last_renewal_date
+        uuid evidence_document_id FK
+        json metadata
+        timestamp created_at
+        timestamp updated_at
+    }
+    account_transactions {
+        uuid id PK
+
+        uuid account_id FK
+        string transaction_type
+        decimal amount
+        string currency
+        date effective_date
+        string description
+        string source
+        string source_reference
+        uuid reversal_of_transaction_id FK
+        string evidence_storage_key
+        json metadata
+        timestamp posted_at
+    }
+    payment_plans {
+        uuid id PK
+
+        uuid case_id FK
+        string plan_type
+        decimal original_balance
+        decimal agreed_amount
+        json terms_snapshot
+        date start_date
+        string status
+        uuid approval_id FK
+        timestamp created_at
+        timestamp updated_at
+    }
+    payment_records {
+        uuid id PK
+
+        uuid case_id FK
+        uuid payment_plan_id FK
+        decimal amount
+        string method
+        string provider
+        string provider_payment_id
+        date scheduled_date
+        string status
+        timestamp settled_at
+        uuid account_transaction_id FK
+        json metadata
+        timestamp created_at
+        timestamp updated_at
+    }
+    integrations {
+        uuid id PK
+        uuid client_id FK
+
+        string integration_type
+        string provider_name
+        string display_name
+        json config
+        string credential_secret_ref
+        boolean enabled
+        timestamp last_success_at
+        timestamp created_at
+        timestamp updated_at
+    }
+    integration_operations {
+        uuid id PK
+
+        uuid integration_id FK
+        uuid case_id FK
+        uuid agent_execution_id FK
+        string operation_type
+        string idempotency_key
+        string status
+        string request_storage_key
+        string response_storage_key
+        string external_operation_id
+        int attempts
+        string error_code
+        timestamp created_at
+        timestamp completed_at
+    }
+    audit_events {
+        uuid id PK
+
+        uuid case_id FK
+        string actor_type
+        uuid actor_id
+        string action
+        string entity_type
+        uuid entity_id
+        json before_snapshot
+        json after_snapshot
+        uuid correlation_id
+        json metadata
+        timestamp occurred_at
+    }
+    event_outbox {
+        uuid id PK
+
+        uuid case_id FK
+        uuid intake_record_id FK
+        uuid ingestion_item_id FK
+        string event_type
+        json event_payload
+        string dedupe_key
+        uuid correlation_id
+        string status
+        timestamp next_attempt_at
+        int attempt_count
+        timestamp locked_at
+        string last_error
+        timestamp created_at
+        timestamp delivered_at
+    }
+
+    cases ||--o{ lawsuits : relates
+    lawsuits ||--o{ court_activities : relates
+    lawsuits ||--o{ judgments : relates
+    accounts ||--o{ account_transactions : relates
+    cases ||--o{ payment_plans : relates
+    payment_plans ||--o{ payment_records : relates
+    cases ||--o{ payment_records : relates
+    integrations ||--o{ integration_operations : relates
+    cases ||--o{ integration_operations : relates
+    cases ||--o{ audit_events : relates
+    clients |o--o{ integrations : client_specific_config
+    cases ||--o{ event_outbox : raises_events
+    payment_records |o--o| account_transactions : posts_to

@@ -1,0 +1,60 @@
+.DEFAULT_GOAL := help
+.PHONY: help setup up down status logs api worker migrate smoke smoke-worker test test-integration lint fmt psql reset-db reset-all
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+# ---------------------------------------------------------------- setup & services
+setup: ## One-command setup for a fresh clone (safe to re-run)
+	@./scripts/setup.sh
+
+up: ## Start Postgres + Temporal (starts Colima if needed)
+	@./scripts/services.sh up
+
+down: ## Stop services (data is kept)
+	@./scripts/services.sh down
+
+status: ## Show service containers
+	@docker compose ps -a
+
+logs: ## Tail service logs, e.g. `make logs s=temporal`
+	@docker compose logs -f --tail 100 $(s)
+
+# ---------------------------------------------------------------- app processes
+api: ## Run FastAPI with hot reload on :8000
+	uv run uvicorn app.main:create_app --factory --reload --host 127.0.0.1 --port 8000
+
+worker: ## Run the Temporal worker
+	uv run python -m app.orchestration.worker
+
+# ---------------------------------------------------------------- database
+migrate: ## Apply database migrations
+	uv run alembic upgrade head
+
+psql: ## Open psql on the app database
+	docker compose exec postgres psql -U lanis -d lanis
+
+reset-db: ## Recreate the app database (keeps Temporal data)
+	@./scripts/reset_db.sh
+
+reset-all: ## Delete ALL local data (app + Temporal) and start fresh
+	@./scripts/reset_db.sh --all
+
+# ---------------------------------------------------------------- quality
+smoke: ## End-to-end check (temporary in-process worker)
+	uv run python scripts/smoke_test.py
+
+smoke-worker: ## End-to-end check through your running `make worker`
+	uv run python scripts/smoke_test.py --use-running-worker
+
+test: ## Unit + workflow tests (no Docker needed)
+	uv run pytest
+
+test-integration: ## Integration tests (needs `make up`)
+	uv run pytest -m integration
+
+lint: ## Lint and format check
+	uv run ruff check . && uv run ruff format --check .
+
+fmt: ## Auto-fix lint and format
+	uv run ruff check --fix . && uv run ruff format .

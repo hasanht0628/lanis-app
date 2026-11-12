@@ -1,0 +1,177 @@
+erDiagram
+    direction LR
+    clients {
+        uuid id PK
+        string name
+        string client_type
+        string external_client_code
+        json config
+        json intake_config
+        timestamp created_at
+    }
+    users {
+        uuid id PK
+        string email
+        string display_name
+        string identity_provider_subject
+        string status
+        json roles
+        timestamp created_at
+    }
+    consumers {
+        uuid id PK
+        string legal_name
+        date dob
+        binary encrypted_ssn
+        json contact_data
+        string identity_review_status
+        timestamp created_at
+        timestamp updated_at
+    }
+    accounts {
+        uuid id PK
+        uuid client_id FK
+        uuid consumer_id FK
+        string external_account_id
+        string original_ygc_case_id
+        string product_code
+        string creditor_name
+        date charge_off_date
+        decimal opening_balance
+        string currency
+        decimal current_balance
+        timestamp balance_verified_at
+        string data_quality_status
+        json extra_data
+        timestamp created_at
+        timestamp updated_at
+    }
+    cases {
+        uuid id PK
+        uuid client_id FK
+        uuid account_id FK
+        string case_number
+        string lifecycle_stage
+        string status
+        timestamp opened_at
+        timestamp closed_at
+        string closure_reason
+        json summary
+        timestamp created_at
+        timestamp updated_at
+    }
+    intake_batches {
+        uuid id PK
+        uuid client_id FK
+        string original_filename
+        string storage_key
+        string sha256
+        string layout_version
+        json mapping_snapshot
+        string mapping_sha256
+        string status
+        json totals
+        timestamp received_at
+        timestamp completed_at
+    }
+    intake_records {
+        uuid id PK
+        uuid batch_id FK
+        int line_number
+        string record_type
+        string external_case_id_raw
+        string normalized_external_case_id
+        json parsed_data
+        json validation_issues
+        uuid matched_case_id FK
+        string status
+        timestamp created_at
+    }
+    case_events {
+        uuid id PK
+        uuid case_id FK
+        string event_type
+        int event_schema_version
+        string actor_type
+        uuid actor_id
+        json payload
+        string source_reference
+        uuid correlation_id
+        timestamp occurred_at
+        timestamp recorded_at
+    }
+    compliance_checks {
+        uuid id PK
+        uuid case_id FK
+        string check_type
+        string status
+        string result
+        string vendor_name
+        uuid integration_operation_id FK
+        uuid evidence_document_id FK
+        string raw_response_key
+        timestamp requested_at
+        timestamp completed_at
+        timestamp valid_until
+        json metadata
+    }
+    case_holds {
+        uuid id PK
+        uuid case_id FK
+        string hold_type
+        string status
+        string reason
+        string restricted_capabilities
+        uuid source_event_id FK
+        timestamp opened_at
+        timestamp resolved_at
+        uuid resolved_by_user_id FK
+        uuid resolution_evidence_document_id FK
+    }
+    approvals {
+        uuid id PK
+        uuid case_id FK
+        string approval_type
+        string target_type
+        uuid target_id
+        string target_hash
+        uuid target_document_id FK
+        uuid requested_by_agent_execution_id FK
+        uuid reviewer_user_id FK
+        string status
+        string request_summary
+        string review_notes
+        timestamp requested_at
+        timestamp decided_at
+    }
+    case_deadlines {
+        uuid id PK
+        uuid case_id FK
+        string deadline_type
+        timestamp due_at
+        string jurisdiction_timezone
+        string status
+        uuid source_event_id FK
+        string approved_rule_ref
+        json calculation_inputs
+        uuid responsible_user_id FK
+        timestamp completed_at
+        timestamp created_at
+    }
+
+    clients ||--o{ accounts : places
+    consumers ||--o{ accounts : owes
+    accounts ||--o| cases : one_case_per_account
+    clients ||--o{ cases : assigns
+    clients ||--o{ intake_batches : sends
+    intake_batches ||--o{ intake_records : contains
+    cases |o--o{ intake_records : matches
+    cases ||--o{ case_events : records
+    cases ||--o{ compliance_checks : undergoes
+    cases ||--o{ case_holds : restricts
+    cases ||--o{ approvals : requires
+    cases ||--o{ case_deadlines : tracks
+
+    users |o--o{ approvals : reviews
+    users |o--o{ case_holds : resolves
+    users |o--o{ case_deadlines : responsible_for

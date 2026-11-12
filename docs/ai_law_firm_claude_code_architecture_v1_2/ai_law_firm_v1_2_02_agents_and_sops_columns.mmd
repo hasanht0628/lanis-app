@@ -1,0 +1,217 @@
+erDiagram
+    direction LR
+    cases {
+        uuid id PK
+        uuid client_id FK
+        uuid account_id FK
+        string case_number
+        string lifecycle_stage
+        string status
+        timestamp opened_at
+        timestamp closed_at
+        string closure_reason
+        json summary
+        timestamp created_at
+        timestamp updated_at
+    }
+    intake_records {
+        uuid id PK
+        uuid batch_id FK
+        int line_number
+        string record_type
+        string external_case_id_raw
+        string normalized_external_case_id
+        json parsed_data
+        json validation_issues
+        uuid matched_case_id FK
+        string status
+        timestamp created_at
+    }
+    ingestion_items {
+        uuid id PK
+        uuid source_id FK
+        string external_id
+        string content_type
+        string raw_storage_key
+        string sha256
+        timestamp captured_at
+        timestamp received_at
+        timestamp physical_received_at
+        uuid matched_case_id FK
+        json candidate_matches
+        string match_status
+        string classification
+        string status
+        json metadata
+    }
+    clients {
+        uuid id PK
+        string name
+        string client_type
+    }
+    users {
+        uuid id PK
+        string display_name
+        json roles
+    }
+    agent_definitions {
+        uuid id PK
+        string stable_name
+        int version
+        string role_description
+        string system_prompt
+        json model_config
+        string allowed_capabilities
+        boolean active
+        timestamp created_at
+    }
+    agent_plans {
+        uuid id PK
+        uuid case_id FK
+        string goal
+        json plan
+        int version
+        string status
+        uuid created_by_execution_id FK
+        string rationale_summary
+        timestamp created_at
+        timestamp updated_at
+    }
+    agent_tasks {
+        uuid id PK
+        uuid case_id FK
+        uuid intake_record_id FK
+        uuid ingestion_item_id FK
+        uuid plan_id FK
+        uuid parent_task_id FK
+        string title
+        string instructions
+        uuid assigned_agent_definition_id FK
+        uuid assigned_user_id FK
+        string status
+        int priority
+        json input_refs
+        json result_refs
+        uuid dependency_ids
+        timestamp due_at
+        timestamp created_at
+        timestamp completed_at
+    }
+    agent_memories {
+        uuid id PK
+        uuid case_id FK
+        uuid created_by_execution_id FK
+        string memory_type
+        string content
+        json structured_data
+        json evidence_refs
+        string verification_status
+        boolean active
+        timestamp expires_at
+        timestamp created_at
+    }
+    agent_executions {
+        uuid id PK
+        uuid case_id FK
+        uuid intake_record_id FK
+        uuid ingestion_item_id FK
+        uuid task_id FK
+        uuid agent_definition_id FK
+        uuid parent_execution_id FK
+        string status
+        string temporal_workflow_id
+        string temporal_run_id
+        string langfuse_trace_id
+        timestamp started_at
+        timestamp finished_at
+        timestamp created_at
+    }
+    sop_documents {
+        uuid id PK
+        string logical_document_key
+        int version
+        string title
+        string source_system
+        string source_file_id
+        string file_sha256
+        string storage_key
+        string category
+        json applicability
+        string status
+        timestamp effective_from
+        timestamp effective_until
+        uuid approved_by_user_id FK
+        timestamp indexed_at
+        timestamp created_at
+    }
+    sop_chunks {
+        uuid id PK
+        uuid sop_document_id FK
+        int chunk_index
+        int page_start
+        int page_end
+        string section_title
+        string content
+        vector embedding
+        tsvector search_vector
+        json metadata
+    }
+    policy_rules {
+        uuid id PK
+        string rule_key
+        int version
+        string description
+        string capability
+        string enforcement_type
+        json parameters
+        string jurisdiction
+        uuid client_id FK
+        int scope_priority
+        string conflict_resolution
+        uuid source_sop_document_id FK
+        uuid approved_by_user_id FK
+        string status
+        timestamp effective_from
+        timestamp effective_until
+        timestamp created_at
+    }
+    event_outbox {
+        uuid id PK
+        uuid case_id FK
+        uuid intake_record_id FK
+        uuid ingestion_item_id FK
+        string event_type
+        json event_payload
+        string dedupe_key
+        uuid correlation_id FK
+        string status
+        timestamp next_attempt_at
+        int attempt_count
+        timestamp locked_at
+        string last_error
+        timestamp created_at
+        timestamp delivered_at
+    }
+
+    cases ||--o{ agent_plans : has
+    agent_plans |o--o{ agent_tasks : organizes
+    cases |o--o{ agent_tasks : case_scope
+    intake_records |o--o{ agent_tasks : intake_scope
+    ingestion_items |o--o{ agent_tasks : inbound_scope
+    agent_tasks |o--o{ agent_executions : runs
+    agent_definitions ||--o{ agent_executions : executes_as
+    cases |o--o{ agent_executions : case_scope
+    intake_records |o--o{ agent_executions : intake_scope
+    ingestion_items |o--o{ agent_executions : inbound_scope
+    agent_executions |o--o{ agent_executions : parent_of
+    agent_tasks |o--o{ agent_tasks : parent_of
+    cases |o--o{ agent_memories : informs
+    agent_executions |o--o{ agent_memories : originates
+    sop_documents ||--o{ sop_chunks : contains
+    sop_documents |o--o{ policy_rules : supports
+    clients |o--o{ policy_rules : client_scope
+    users |o--o{ policy_rules : approves
+    users |o--o{ sop_documents : approves
+    cases |o--o{ event_outbox : case_event
+    intake_records |o--o{ event_outbox : intake_event
+    ingestion_items |o--o{ event_outbox : inbound_event
