@@ -189,6 +189,15 @@ def build_rows() -> list[list[object]]:
                 contact_data={
                     "emails": [f"{name.lower().replace(' ', '.')}@example.com"],
                     "phones": [f"+1-202-555-01{n:02d}"],
+                    # Synthetic mailing address (needed by the validation-notice step).
+                    "addresses": [
+                        {
+                            "line1": f"{100 + n} Example Street",
+                            "city": "Columbus",
+                            "state": "OH",
+                            "zip": "43004",
+                        }
+                    ],
                 },
                 identity_review_status="unverified",
             )

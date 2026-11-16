@@ -10,9 +10,9 @@ from app.db.models import Document
 from tests.support.scratch_db import CANONICAL_SQL
 
 
-def test_exactly_the_35_canonical_tables() -> None:
+def test_exactly_the_canonical_tables() -> None:
     canonical = set(re.findall(r"^CREATE TABLE (\w+)", CANONICAL_SQL.read_text(), re.M))
-    assert len(canonical) == 35
+    assert len(canonical) == 36  # the 35 V1.2 tables + workflow_definitions (decision #38)
     assert set(Base.metadata.tables) == canonical
 
 

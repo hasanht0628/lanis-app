@@ -1,8 +1,10 @@
 """Pending approvals and delivering a reviewer's decision to the waiting workflow.
 
-The decision goes to Temporal as an UPDATE on the workflow that requested the approval; the
-workflow validates it, persists it to PostgreSQL through an activity (role checks + approvals
-trigger) and only then continues. Phase 5 puts authenticated API endpoints in front of this.
+The decision goes to Temporal as an UPDATE (`submit_decision`) on the workflow that requested the
+approval - a CaseAssessmentWorkflow (agent proposal) or a CaseLifecycleWorkflow (approval step);
+both define the same update. The workflow validates it, persists it to PostgreSQL through an
+activity (role checks + approvals trigger) and only then continues. Phase 5 puts authenticated API
+endpoints in front of this.
 """
 
 from __future__ import annotations
@@ -16,9 +18,8 @@ from temporalio.client import Client, WorkflowUpdateFailedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from app.core.errors import ConflictError, NotFoundError, PermanentBusinessError
-from app.db.models import AgentExecution, AgentTask, Approval, Case, User
+from app.db.models import AgentExecution, AgentPlan, AgentTask, Approval, Case, User
 from app.db.session import Database
-from app.workflows.case_assessment import CaseAssessmentWorkflow
 from app.workflows.contracts.assessment import Decision, DecisionInput, DecisionRecorded
 
 
@@ -43,7 +44,7 @@ async def list_pending(db: Database) -> list[PendingApproval]:
         PendingApproval(
             approval_id=approval.id,
             case_number=case_number,
-            action=(refs or {}).get("recommended_action"),
+            action=(refs or {}).get("recommended_action") or (refs or {}).get("step"),
             summary=approval.request_summary,
             requested_at=approval.requested_at,
         )
@@ -58,6 +59,13 @@ async def workflow_for_approval(db: Database, approval_id: UUID) -> str:
             .join(Approval, Approval.requested_by_agent_execution_id == AgentExecution.id)
             .where(Approval.id == approval_id)
         )
+        if not workflow_id:  # a lifecycle approval step: the plan knows its workflow
+            workflow_id = await session.scalar(
+                select(AgentPlan.plan["temporal_workflow_id"].astext)
+                .join(AgentTask, AgentTask.plan_id == AgentPlan.id)
+                .join(Approval, Approval.target_id == AgentTask.id)
+                .where(Approval.id == approval_id)
+            )
     if not workflow_id:
         raise NotFoundError(f"No waiting workflow for approval {approval_id}")
     return workflow_id
@@ -81,27 +89,31 @@ async def submit_decision(
     notes: str | None,
 ) -> DecisionRecorded:
     workflow_id = await workflow_for_approval(db, approval_id)
-    handle = client.get_workflow_handle_for(CaseAssessmentWorkflow.run, workflow_id)
+    handle = client.get_workflow_handle(workflow_id)
     try:
         return await handle.execute_update(
-            CaseAssessmentWorkflow.submit_decision,
+            "submit_decision",
             DecisionInput(
                 approval_id=approval_id,
                 reviewer_user_id=reviewer_user_id,
                 decision=decision,
                 notes=notes,
             ),
+            result_type=DecisionRecorded,
         )
     except WorkflowUpdateFailedError as exc:
-        # The reason (e.g. the reviewer's role) is on the innermost error of the chain.
-        cause: BaseException | None = exc.cause
-        while getattr(cause, "cause", None) is not None:
-            cause = cause.cause  # type: ignore[union-attr]
-        message = getattr(cause, "message", None) or str(cause or exc)
-        raise PermanentBusinessError(f"Decision not accepted: {message}") from None
+        raise PermanentBusinessError(f"Decision not accepted: {innermost_message(exc)}") from None
     except RPCError as exc:
         if exc.status == RPCStatusCode.NOT_FOUND:  # workflow finished / no longer waiting
             raise ConflictError(
                 f"Approval {approval_id} is no longer awaiting a decision (workflow completed)"
             ) from None
         raise
+
+
+def innermost_message(exc: BaseException) -> str:
+    """The reason (e.g. the reviewer's role) is on the innermost error of the cause chain."""
+    cause: BaseException | None = getattr(exc, "cause", None)
+    while getattr(cause, "cause", None) is not None:
+        cause = cause.cause  # type: ignore[union-attr]
+    return getattr(cause, "message", None) or str(cause or exc)

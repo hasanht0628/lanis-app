@@ -3,6 +3,7 @@
 Usage:
   make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"
   make intake client=NPF file=... assess=true        (also assess every case created)
+  make intake client=NPF file=... lifecycle=true     (also start every case's lifecycle)
   uv run python scripts/intake.py --client NPF --file ... --direct   (in-process, no Temporal)
 
 Calls the configured LLM once per placement (and once per case with assess=true) - costs money.
@@ -30,7 +31,12 @@ async def durable(args: argparse.Namespace) -> int:
     settings = get_settings()
     client = await connect_temporal(settings.temporal)
     handle = await start_intake(
-        client, settings.temporal, client_code=args.client, file_path=args.file, assess=args.assess
+        client,
+        settings.temporal,
+        client_code=args.client,
+        file_path=args.file,
+        assess=args.assess,
+        lifecycle=args.lifecycle,
     )
     ui = (
         f"{settings.temporal.ui_url}/namespaces/{settings.temporal.namespace}/workflows/{handle.id}"
@@ -96,5 +102,8 @@ if __name__ == "__main__":
     parser.add_argument("--client", required=True)
     parser.add_argument("--file", required=True)
     parser.add_argument("--assess", action="store_true", help="assess every case created")
+    parser.add_argument(
+        "--lifecycle", action="store_true", help="start every created case's lifecycle"
+    )
     parser.add_argument("--direct", action="store_true", help="run in-process, without Temporal")
     sys.exit(asyncio.run(main(parser.parse_args())))

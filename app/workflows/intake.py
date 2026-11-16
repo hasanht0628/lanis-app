@@ -8,7 +8,8 @@ file cannot be ingested twice at once):
 
 PlacementWorkflow (one per placement; id = `<parent id>-<case id>`):
   load notes -> Notes Extraction Agent (each model call = Temporal activity, retried by Temporal)
-  -> decide + persist (activity, idempotent) -> optionally CaseAssessmentWorkflow as a child.
+  -> decide + persist (activity, idempotent) -> optionally CaseAssessmentWorkflow (assess=true)
+  and/or CaseLifecycleWorkflow (lifecycle=true) as detached children.
 A placement whose extraction fails after retries is decided as FLAG `extraction_failed`.
 """
 
@@ -35,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from app.agents.notes_extraction.contracts import FactError, to_notes_facts
     from app.workflows.case_assessment import CaseAssessmentWorkflow, assessment_workflow_id
+    from app.workflows.case_lifecycle import CaseLifecycleWorkflow, lifecycle_workflow_id
     from app.workflows.contracts.assessment import AssessCaseInput
     from app.workflows.contracts.intake import (
         CaseResult,
@@ -50,6 +52,7 @@ with workflow.unsafe.imports_passed_through():
         RegisterBatchInput,
         StartExtractionInput,
     )
+    from app.workflows.contracts.lifecycle import LifecycleInput
 
 _RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=1),
@@ -80,6 +83,14 @@ class PlacementWorkflow(PydanticAIWorkflow):
                 CaseAssessmentWorkflow.run,
                 AssessCaseInput(case_id=result.case_id),
                 id=assessment_workflow_id(result.case_id),
+                parent_close_policy=ParentClosePolicy.ABANDON,
+            )
+        if params.lifecycle and result.case_created and result.case_id is not None:
+            # The case's lifecycle runs for weeks or months, independently of intake.
+            await workflow.start_child_workflow(
+                CaseLifecycleWorkflow.run,
+                LifecycleInput(case_id=result.case_id),
+                id=lifecycle_workflow_id(result.case_id),
                 parent_close_policy=ParentClosePolicy.ABANDON,
             )
         return result
@@ -170,7 +181,10 @@ class PlacementIntakeWorkflow:
                     result = await workflow.execute_child_workflow(
                         PlacementWorkflow.run,
                         PlacementInput(
-                            batch_id=state.batch_id, case_id=case_id, assess=state.assess
+                            batch_id=state.batch_id,
+                            case_id=case_id,
+                            assess=state.assess,
+                            lifecycle=state.lifecycle,
                         ),
                         id=f"{parent_id}-{case_id}",
                     )

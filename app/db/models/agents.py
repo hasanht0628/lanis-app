@@ -1,4 +1,4 @@
-"""Module 2 - Agents, SOPs, policy rules and the transactional outbox (9 tables).
+"""Module 2 - Agents, SOPs, policy rules, workflow definitions and the outbox (10 tables).
 
 Mirrors docs/ai_law_firm_v1_2_complete_schema.sql. Detailed traces live in Temporal/Langfuse,
 not here: agent_executions is a lightweight business index of runs.
@@ -272,6 +272,42 @@ class PolicyRule(Base):
     created_at: Mapped[CreatedAt]
 
 
+class WorkflowDefinition(Base):
+    """Versioned case-lifecycle definition (revision 6, decision #38). Authored in
+    workflow_definitions/*.yaml and loaded with `make load-workflows`; never edited in place."""
+
+    __tablename__ = "workflow_definitions"
+    __table_args__ = (
+        CheckConstraint("version > 0", name="workflow_definitions_version_check"),
+        one_of(
+            "status", ("draft", "approved", "retired"), name="workflow_definitions_status_check"
+        ),
+        UniqueConstraint("workflow_key", "version"),
+        CheckConstraint(
+            "effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from",
+            name="workflow_definitions_check",
+        ),
+    )
+
+    id: Mapped[UuidPk]
+    workflow_key: Mapped[str]
+    version: Mapped[int]
+    title: Mapped[str]
+    description: Mapped[str | None]
+    definition: Mapped[JsonObject]
+    definition_sha256: Mapped[str]
+    client_id: Mapped[uuid.UUID | None] = mapped_column(
+        fk("clients.id", "fk_workflow_definitions_client_id")
+    )
+    status: Mapped[str] = mapped_column(server_default=default("draft"))
+    effective_from: Mapped[datetime | None]
+    effective_until: Mapped[datetime | None]
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        fk("users.id", "fk_workflow_definitions_approved_by")
+    )
+    created_at: Mapped[CreatedAt]
+
+
 # ---------------------------------------------------------------- transactional outbox
 
 
@@ -322,6 +358,11 @@ Index(
     postgresql_where=text("status IN ('pending','waiting')"),
 )
 Index("idx_exec_status", AgentExecution.status, AgentExecution.created_at)
+Index(
+    "idx_workflow_definitions_in_force",
+    WorkflowDefinition.workflow_key,
+    postgresql_where=text("status = 'approved'"),
+)
 Index("idx_sop_fts", SopChunk.search_vector, postgresql_using="gin")
 Index(
     "idx_sop_vector",

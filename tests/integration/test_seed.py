@@ -17,7 +17,7 @@ EXPECTED = {
     "consumers": 6,
     "accounts": 6,
     "cases": 6,
-    "agent_definitions": 2,
+    "agent_definitions": 3,  # case_assessment, notes_extraction, pre_demand_checklist
     # Deliberately empty (decision #24): no invented compliance rules or legal deadlines.
     "policy_rules": 0,
     "case_deadlines": 0,

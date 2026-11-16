@@ -371,8 +371,13 @@ async def record_decision(db: Database, params: DecisionInput) -> DecisionRecord
         reviewer = await session.get(User, params.reviewer_user_id)
         task = await session.get(AgentTask, approval.target_id)
         rules = await load_rule_set(session)
-        action = (task.result_refs or {}).get("recommended_action") if task else None
-        rule = rules.get(f"agent_action.{action}") if action else None
+        refs = (task.result_refs or {}) if task else {}
+        # Agent proposals: `agent_action.<action>`; lifecycle approval steps name their rule.
+        action = refs.get("recommended_action") or refs.get("step")
+        rule_key = refs.get("approval_rule") or (
+            f"agent_action.{refs['recommended_action']}" if refs.get("recommended_action") else None
+        )
+        rule = rules.get(rule_key) if rule_key else None
         allowed_roles = set(rule.parameters.get("approver_roles", [])) if rule else set()
         if reviewer is None or reviewer.status != "active":
             raise PermissionDeniedError("Reviewer must be an active user")

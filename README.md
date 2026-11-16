@@ -16,12 +16,13 @@ later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2
 | Phase | What you get | Try it |
 |---|---|---|
 | 1 - Platform | One-command local setup: Postgres, self-hosted Temporal, API, worker; durable demo workflow | `make smoke` |
-| 2 - Database | The 35-table V1.2 schema, migrations, DB-level guard rails, synthetic seed data | `make psql` |
+| 2 - Database | The V1.2 schema (35 tables + `workflow_definitions`), migrations, DB-level guard rails, synthetic seed data | `make psql` |
 | 3 - Case Assessment Agent | Claude reads one case through read-only tools and recommends ONE action from a fixed list | `make assess case=SYN-00002` |
 | 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
 | 4 - Durable execution | Intake and assessment run as Temporal workflows (crash-safe, retries, encrypted payloads); a proposed action waits durably for a reviewer, then is re-checked and executed | `make worker` + `make assess` + `make decide` |
+| 4b - Case lifecycle | Editable, versioned workflow definitions run by one generic Temporal workflow: stages 01-04 (intake → scrubs → attorney pre-demand review → validation notice) + the pre-suit wait, holds at any stage, fake vendors | `make lifecycle case=SYN-00002` |
 
-Next: human approvals (5), Langfuse tracing (6). Later: client/consumer memory layer, web UI, AWS.
+Next: human approvals API (5), Langfuse tracing (6), lifecycle stages 05-11 + real vendors. Later: client/consumer memory layer, web UI, AWS.
 
 ## How it fits together
 
@@ -164,9 +165,12 @@ there is an admin screen), then applied with:
 make load-rules   # each changed rule becomes a NEW version; the old one is retired, never overwritten
 ```
 
-Current baseline (production baseline, 11 rules): footprint (FL excluded), suit minimum
+Intake baseline (production baseline, 11 rules): footprint (FL excluded), suit minimum
 (**$250 placeholder**), NY limitations, fallback to the client's SOL calculation in other states,
 bankruptcy, deceased, SCRA, unverified dispute, media required, cease-communication, counsel.
+Plus `agent_action.*` (what agents may propose) and `lifecycle.*` (approval roles, the attorney
+sign-off gate, SCRA freshness 30 days, 45 days from notice to suit - timings from the firm's 2023
+lifecycle map, marked `needs_attorney_confirmation`).
 
 ## Case Assessment Agent and approvals
 
@@ -193,10 +197,58 @@ make decide approval=<id> decision=approve reviewer=attorney@example.com notes="
    hold / compliance-check request). **Reject** → nothing happens. **Request changes** → the
    agent re-runs with the reviewer's notes (max 2 rounds).
 
+## Case lifecycle (workflow definitions)
+
+A case's journey is a **workflow definition** - data, not code - edited in
+[workflow_definitions/collections_lifecycle.yaml](workflow_definitions/collections_lifecycle.yaml)
+and loaded with `make load-workflows` (validated first; a change becomes a new version in the
+`workflow_definitions` table). One generic Temporal workflow (`CaseLifecycleWorkflow`, id
+`lifecycle-<case id>`) runs any definition. A case is **pinned** to the version it started on.
+
+```bash
+make lifecycle case=SYN-00002                       # start (needs `make worker`)
+make lifecycle case=SYN-00004 fake=lexisnexis=bankruptcy   # steer the FAKE vendors (dev only)
+make case-status case=SYN-00002                     # stage, step, holds, every step's outcome
+make approvals / make decide approval=<id> decision=approve reviewer=attorney@example.com
+make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."
+make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
+make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
+make intake client=NPF file=... lifecycle=true      # start a lifecycle for every case created
+```
+
+**The definition:** stages → steps. Each step has one **kind** and maps every **outcome** it can
+return to a transition (`next`, `step:<id>`, `stage:<key>`, `hold:<type>`, `end:<ending>`,
+`escalate`). Validation proves every outcome is handled, every target exists, every stage is
+reachable and every referenced rule/agent/vendor exists.
+
+| Kind | Does | Built today |
+|---|---|---|
+| check | deterministic check | intake outcome, SCRA freshness (rule), notice pre-print checks |
+| integration | vendor call, idempotent (`integration_operations`) | DMDC SCRA, LexisNexis scrub, print & mail - **fakes only** |
+| agent | PydanticAI agent; outcome computed by code | Pre-demand Checklist Agent (cited, read-only tools) |
+| approval | durable wait for a person (Temporal Update, role-checked) | intake review, attorney pre-demand, litigious review, closing |
+| document | locked, versioned template → `documents` (encrypted file) | validation notice (**placeholder text** until the attorney-approved Reg F form) |
+| action | deterministic internal action | release a hold after an approved review |
+| wait | durable timer from a firm rule → `case_deadlines` | 45 days from notice mailed to suit eligibility |
+
+**Holds** can open at any stage - from a step (scrub match) or a reported event (dispute, cease
+and desist, bankruptcy, death, active duty, hardship, recall, complaint, fraud...). A hold blocks
+the capabilities it lists: a step needing one **waits** until a permitted role releases the hold.
+A hold with `on_open` (e.g. bankruptcy → closing review) interrupts the current step and routes
+the case. **Gate:** before a step runs, `can_act` checks active holds AND sign-off rules
+(`lifecycle.signoff.*`): no validation notice without an approved attorney pre-demand review,
+whatever the YAML says. **Escalation:** an unhandled failure, a missing sign-off or a loop
+(`max_visits`) stops the case and waits for an attorney/reviewer to `resume` it.
+
+Records: `agent_plans` (one per lifecycle run, pins the definition version), `agent_tasks` (one
+per step), `case_events` (history), `case_holds`, `approvals`, `compliance_checks` (scrubs),
+`documents`, `communications` + `communication_deliveries`, `integration_operations`,
+`case_deadlines`, `cases.lifecycle_stage`.
+
 ## Agents and models
 
-- Agents (`app/agents/`) can't write anything: the Case Assessment Agent has read-only tools
-  scoped to its case; the Notes Extraction Agent has none.
+- Agents (`app/agents/`) can't write anything: the Case Assessment and Pre-demand Checklist
+  Agents have read-only tools scoped to their case; the Notes Extraction Agent has none.
 - **Prompts** are edited in [agents/definitions.yaml](agents/definitions.yaml), then
   `make load-agents` (also run by `make seed`): a change becomes a new active version in
   `agent_definitions`; old versions stay, so past runs point at the exact prompt they used.
@@ -231,8 +283,9 @@ SELECT rule_key, version, status, parameters FROM policy_rules ORDER BY rule_key
 ```bash
 make up / down          # start / stop Postgres + Temporal (data kept); `colima stop` frees the VM
 make api / worker       # FastAPI on :8000 / Temporal worker
-make migrate | seed | load-rules | load-agents
-make reset-db           # recreate the app DB, migrate, seed, load rules (Temporal data kept)
+make migrate | seed | load-rules | load-agents | load-workflows
+make lifecycle | case-status | case-event | release-hold | resume
+make reset-db           # recreate the app DB, migrate, seed, load rules + workflows (Temporal kept)
 make reset-all          # wipe ALL local data and start fresh
 make test               # unit + workflow tests (no Docker, no API calls)
 make test-integration   # against running services; schema tests use throwaway lanis_scratch_* DBs
@@ -263,8 +316,12 @@ app/
   main.py            FastAPI app factory
   core/              config (env-driven), error types, SSN encryption (pii.py)
   observability/     structured logging + PII redaction
-  db/                SQLAlchemy base, async session; models/ = the 35 V1.2 tables
-  agents/            PydanticAI agents: models.py (provider switch), case_assessment/, notes_extraction/
+  db/                SQLAlchemy base, async session; models/ = the 36 tables
+  agents/            PydanticAI agents: models.py (provider switch), case_assessment/, notes_extraction/,
+                     pre_demand/
+  lifecycle/         workflow definition format + validation, catalog of step building blocks, loading
+  integrations/      vendor adapters (fakes for dev)
+  storage/           encrypted object storage (local files now, S3 later)
   intake/            placement files: parser, data checks, decision engine (deterministic)
   rules/             policy_rules loading + versioning
   services/          orchestration of agents + DB: case assessment, intake, role assignment
@@ -273,6 +330,9 @@ app/
   workflows/         deterministic workflow code; contracts/ = payload models
   activities/        side effects (DB, LLM, network)
 rules/               firm rules to edit (YAML) -> `make load-rules`
+workflow_definitions/ case lifecycles to edit (YAML) -> `make load-workflows`
+agents/              agent prompts (YAML) -> `make load-agents`
+templates/           locked, versioned document templates
 docs/                V1.2 design inputs, canonical schema + decisions, test placement files
 migrations/          Alembic
 deploy/              Postgres init + Temporal schema/namespace scripts for compose
@@ -287,6 +347,8 @@ tests/               unit/, workflows/, integration/ (live_llm tests run only on
 - Temporal payloads are encrypted with our own key (decision #35): Temporal's server, database and
   UI only see ciphertext. Workflow ids are readable - never put consumer data in them.
 - `.env` is git-ignored; all service ports bind to `127.0.0.1`.
+- Documents and raw vendor responses are stored encrypted (AES-256-GCM, `PII_ENCRYPTION_KEY`)
+  under `.data/objects/` (git-ignored) until S3 + KMS.
 - Logs are redacted (SSNs, long account numbers, credentials) - log IDs, never consumer data.
   Prompts and model outputs are not logged.
 - Error messages reach API responses and logs: never include consumer data in them.

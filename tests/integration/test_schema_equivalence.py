@@ -20,7 +20,7 @@ async def test_migrated_schema_matches_canonical_sql(canonical_db: str, migrated
     migrated = await take_snapshot(app_dsn(migrated_db))
 
     # Guard against a vacuous comparison (e.g. both databases empty).
-    assert len(canonical["tables"]) == 35
+    assert len(canonical["tables"]) == 36  # 35 V1.2 tables + workflow_definitions (#38)
     assert len(canonical["triggers"]) == 16
     assert len(canonical["functions"]) == 6
 

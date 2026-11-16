@@ -1,0 +1,294 @@
+# Consumer collections lifecycle - stages 01-04 (+ the exits they need).
+#
+# EDIT HERE, then run `make load-workflows`: the file is validated first (every outcome handled,
+# every target exists, every stage reachable) and a changed definition becomes a NEW VERSION in
+# `workflow_definitions`; the previous version is retired. Cases that already started keep the
+# version they started on (pinned in their plan, `agent_plans`).
+#
+# Transitions: next | step:<id> | stage:<key> | hold:<type> | end:<ending> | escalate
+# Step kinds and what each can return: app/lifecycle/catalog.py. `failed` (a system failure such
+# as an agent that could not answer) escalates to a person unless a step maps it.
+#
+# Legal timings (SCRA freshness, the wait before suit) are NOT here: they are firm rules in
+# rules/baseline_rules.yaml (`lifecycle.*`), referenced by key.
+# Source of the stage design: the firm's collections lifecycle map (Levy & Associates, 2023).
+
+workflow_key: collections_lifecycle
+title: Consumer collections lifecycle (pre-suit, stages 01-04)
+description: >-
+  Placement intake -> scrubs -> attorney pre-demand review -> validation notice -> pre-suit
+  collection. Stages 05 (collection activity) to 11 are not built yet: a case that gets through
+  stage 04 waits out the pre-suit period and ends as "ready for suit review".
+start_stage: placement_intake
+
+stages:
+  # ------------------------------------------------------------ 01
+  - key: placement_intake
+    title: 01 Placement intake
+    steps:
+      - id: intake_outcome
+        kind: check
+        title: Intake result
+        check: intake_outcome
+        outcomes:
+          accepted: stage:scrubs
+          on_hold: stage:scrubs # intake holds keep blocking what they restrict
+          needs_review: next
+          closed: end:already_closed
+
+      - id: intake_review
+        kind: approval
+        title: Review of a flagged placement
+        approval_rule: lifecycle.approval.intake_review
+        outcomes:
+          approved: stage:scrubs
+          rejected: stage:closing_review
+          changes_requested: escalate
+
+  # ------------------------------------------------------------ 02
+  - key: scrubs
+    title: 02 Scrubs and monitoring
+    steps:
+      - id: scra_scrub
+        kind: integration
+        title: SCRA active-duty check (DMDC)
+        provider: dmdc
+        operation: scra_check
+        outcomes:
+          clear: next
+          active_duty: hold:active_duty
+
+      - id: lexisnexis_scrub
+        kind: integration
+        title: Bankruptcy / deceased / litigious scrub (LexisNexis)
+        provider: lexisnexis
+        operation: consumer_scrub
+        outcomes:
+          clear: stage:pre_demand_review
+          bankruptcy: hold:bankruptcy
+          deceased: hold:deceased
+          litigious: hold:litigious_consumer
+
+  - key: litigious_review
+    title: Litigious-consumer review (attorney)
+    steps:
+      - id: attorney_litigious_review
+        kind: approval
+        title: "Attorney: is the litigious match a different person? (approve = different person)"
+        approval_rule: lifecycle.approval.litigious_review
+        outcomes:
+          approved: next
+          rejected: stage:closing_review
+          changes_requested: escalate
+
+      - id: release_litigious_hold
+        kind: action
+        title: Clear the litigious-consumer hold
+        action: release_hold
+        params:
+          hold_type: litigious_consumer
+        outcomes:
+          released: stage:pre_demand_review
+
+  # ------------------------------------------------------------ 03
+  - key: pre_demand_review
+    title: 03 Attorney pre-demand review
+    steps:
+      - id: scra_freshness
+        kind: check
+        title: SCRA result fresh enough for review
+        check: scrub_freshness
+        params:
+          check_type: scrub.scra
+          max_age_rule: lifecycle.scrub.scra_max_age_pre_demand
+        outcomes:
+          fresh: next
+          stale: stage:scra_refresh
+          missing: stage:scra_refresh
+
+      - id: pre_demand_checklist
+        kind: agent
+        title: Checklist pre-filled by the agent
+        agent: pre_demand_checklist
+        params:
+          checklist:
+            - key: scrubs_clear
+              question: All scrubs (bankruptcy, deceased, litigious, SCRA) are clear and dated.
+            - key: documents_match_system
+              question: Account documents on file match the system data (name, balance, dates, account).
+            - key: correct_creditor
+              question: The creditor is correct (for a debt buyer, the original issuer and chain of title are shown).
+            - key: required_documents
+              question: The required documents are on file (for a debt buyer, a certified bill of sale).
+            - key: limitations_dates_on_file
+              question: The dates needed for the attorney's statute-of-limitations review are on file.
+            - key: consumer_state_known
+              question: The consumer's state is known (for the attorney's licensing check).
+        outcomes:
+          all_supported: next
+          issues_found: next # the attorney sees the flagged items
+          failed: next # no pre-fill: the attorney reviews from the records
+
+      - id: attorney_pre_demand_review
+        kind: approval
+        title: Attorney pre-demand review and sign-off
+        approval_rule: lifecycle.approval.pre_demand
+        outcomes:
+          approved: stage:validation_notice
+          rejected: stage:closing_review
+          changes_requested: step:pre_demand_checklist # re-run with the attorney's notes
+
+  - key: scra_refresh
+    title: SCRA re-check before review
+    steps:
+      - id: scra_rescrub
+        kind: integration
+        title: SCRA active-duty re-check (DMDC)
+        provider: dmdc
+        operation: scra_check
+        outcomes:
+          clear: stage:pre_demand_review
+          active_duty: hold:active_duty
+
+  # ------------------------------------------------------------ 04
+  - key: validation_notice
+    title: 04 Validation notice
+    steps:
+      - id: pre_print
+        kind: check
+        title: Pre-print checks
+        check: pre_print
+        params:
+          required_scrubs: [scrub.scra, scrub.lexisnexis]
+        outcomes:
+          pass: next
+          fail: escalate
+
+      - id: generate_notice
+        kind: document
+        title: Generate the validation notice (locked template)
+        template: validation_notice
+        capabilities: [send_validation_notice]
+        outcomes:
+          generated: next
+
+      - id: mail_notice
+        kind: integration
+        title: Print and mail the validation notice (mail only, never electronic)
+        provider: print_vendor
+        operation: mail_letter
+        capabilities: [contact_consumer, send_validation_notice]
+        params:
+          document_step: generate_notice
+          event_type: validation_notice.mailed
+        outcomes:
+          mailed: stage:pre_suit_collection
+
+  # ------------------------------------------------------------ 05 (wait only, for now)
+  - key: pre_suit_collection
+    title: 05 Pre-suit collection (collection activity not built yet)
+    steps:
+      - id: wait_suit_eligibility
+        kind: wait
+        title: Wait until suit is permitted after the notice
+        wait_rule: lifecycle.suit.earliest_after_notice
+        outcomes:
+          elapsed: end:ready_for_suit_review
+
+  # ------------------------------------------------------------ exit
+  - key: closing_review
+    title: Closing review (attorney)
+    steps:
+      - id: attorney_closing_review
+        kind: approval
+        title: "Attorney: close the account and return it to the client"
+        approval_rule: lifecycle.approval.closing_review
+        outcomes:
+          approved: end:closed_returned_to_client
+          rejected: escalate
+          changes_requested: escalate
+
+endings:
+  ready_for_suit_review:
+    title: Pre-suit period over - ready for suit review (stage 06 not built yet)
+    case_status: active
+  closed_returned_to_client:
+    title: Closed and returned to the client
+    case_status: closed
+    closure_reason: returned_to_client
+  already_closed:
+    title: The case was already closed
+    case_status: closed
+    closure_reason: already_closed
+
+# Holds can open at any stage (from a step outcome or a reported event). `restricts`: the
+# capabilities they block (a step using one waits until the hold is released).
+# `release_roles`: who may release it (empty: it never clears). `on_open`: where the case goes.
+holds:
+  dispute:
+    title: Dispute or validation request
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment]
+    release_roles: [attorney]
+  cease_and_desist:
+    title: Cease and desist
+    restricts: [contact_consumer, call, text, email, send_validation_notice]
+    release_roles: []
+  bankruptcy:
+    title: Bankruptcy
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    release_roles: [attorney]
+    on_open: stage:closing_review
+  deceased:
+    title: Deceased
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    release_roles: [attorney]
+    on_open: stage:closing_review
+  active_duty:
+    title: Active duty (SCRA)
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    release_roles: [attorney]
+    on_open: stage:closing_review
+  hardship:
+    title: Hardship
+    restricts: [contact_consumer, file_lawsuit]
+    release_roles: [attorney, reviewer]
+  litigious_consumer:
+    title: Litigious consumer
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit]
+    release_roles: [attorney]
+    on_open: stage:litigious_review
+  represented_by_attorney:
+    title: Represented by an attorney (communicate through counsel)
+    restricts: [contact_consumer]
+    release_roles: [attorney]
+  client_recall:
+    title: Client recall
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    release_roles: []
+    on_open: stage:closing_review
+  complaint:
+    title: Complaint or threat to sue
+    restricts: [contact_consumer, file_lawsuit]
+    release_roles: [attorney]
+  fraud_identity_theft:
+    title: Fraud or identity theft
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment]
+    release_roles: [attorney]
+  motion_to_vacate:
+    title: Motion to vacate judgment
+    restricts: [enforcement]
+    release_roles: [attorney]
+
+# Events reported from outside the workflow (by a person now; by the mail-sorting agent later).
+events:
+  dispute_received: {title: Dispute or validation request received, hold: dispute}
+  cease_and_desist_received: {title: Cease and desist received, hold: cease_and_desist}
+  bankruptcy_notice: {title: Bankruptcy notice received, hold: bankruptcy}
+  death_notice: {title: Notice of death received, hold: deceased}
+  active_duty_notice: {title: Active-duty notice received, hold: active_duty}
+  hardship_reported: {title: Hardship reported, hold: hardship}
+  attorney_representation: {title: Consumer represented by an attorney, hold: represented_by_attorney}
+  client_recall: {title: Client recalled the account, hold: client_recall}
+  complaint_received: {title: Complaint or threat to sue, hold: complaint}
+  fraud_reported: {title: Fraud or identity theft reported, hold: fraud_identity_theft}
+  motion_to_vacate_filed: {title: Motion to vacate filed, hold: motion_to_vacate}

@@ -49,4 +49,6 @@ step "Seeding synthetic data"
 uv run python scripts/seed.py
 step "Loading firm rules"
 uv run python scripts/load_rules.py
+step "Loading workflow definitions"
+uv run python scripts/load_workflows.py
 ok "Done"

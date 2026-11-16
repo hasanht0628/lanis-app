@@ -5,6 +5,9 @@
 *.pem
 *.key
 
+# Local object storage (encrypted documents / vendor responses)
+.data/
+
 # Python
 __pycache__/
 *.py[cod]

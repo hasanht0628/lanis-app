@@ -1,0 +1,690 @@
+"""CaseLifecycleWorkflow: runs ONE case through a versioned workflow definition (an interpreter).
+
+The definition (workflow_definitions/*.yaml -> `workflow_definitions`) is DATA, loaded once by an
+activity and pinned for the whole run (its id is carried across continue-as-new), so editing the
+YAML never changes a case that already started. This code is generic: it knows step KINDS, not
+stages.
+
+Per step:  begin (task row) -> gate (holds + sign-off rules, `can_act`) -> run -> outcome ->
+           the definition's transition (next / step / stage / hold / end / escalate) -> finish.
+Step kinds: check, integration (vendor), document (locked template), action, wait (durable timer
+from a firm rule), approval (durable wait for a person, decision as a Temporal Update) and agent
+(PydanticAI durable agent; the outcome is computed by code from its output).
+
+People interact through Updates (each validated, then persisted by an activity):
+  submit_decision  approve / reject / request changes on the pending approval
+  report_event     something happened (dispute, bankruptcy notice...) -> opens a hold; a hold with
+                   `on_open` interrupts the current step and routes the case
+  release_hold     role-checked release (roles from the definition); blocked steps re-check
+  resume           an escalated case continues where a person says
+A step whose capabilities are restricted by an active hold WAITS (no worker held) until a hold is
+released. A missing sign-off (`lifecycle.signoff.*` rules) or an unhandled failure escalates.
+Workflow id `lifecycle-<case uuid>`: one lifecycle per case at a time.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import timedelta
+from typing import Any
+from uuid import UUID
+
+from pydantic_ai.durable_exec.temporal import PydanticAIWorkflow
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError
+
+with workflow.unsafe.imports_passed_through():
+    from pydantic_ai.exceptions import AgentRunError
+
+    from app.activities.lifecycle import LifecycleActivities
+    from app.agents.case_assessment.agent import build_instructions
+    from app.agents.errors import agent_error_code
+    from app.agents.pre_demand.agent import build_checklist_prompt, pre_demand_checklist_agent
+    from app.agents.pre_demand.contracts import ChecklistDeps
+    from app.lifecycle.catalog import SYSTEM_FAILURE
+    from app.lifecycle.definition import (
+        Step,
+        Target,
+        WorkflowSpec,
+        after_hold,
+        parse_transition,
+    )
+    from app.workflows.contracts.assessment import DecisionInput, DecisionRecorded
+    from app.workflows.contracts.lifecycle import (
+        INTERRUPTED,
+        BeginStepInput,
+        DeadlineInput,
+        EscalateInput,
+        EventReported,
+        FinishPlanInput,
+        FinishStepInput,
+        GateInput,
+        HoldReleased,
+        LifecycleInput,
+        LifecycleProgress,
+        LifecycleResult,
+        LifecycleState,
+        OpenHoldInput,
+        PlanStarted,
+        PrepareAgentInput,
+        RecordAgentFailureInput,
+        RecordAgentResultInput,
+        RecordResumeInput,
+        ReleaseHoldInput,
+        ReleaseHoldRequest,
+        ReportEventInput,
+        RequestApprovalInput,
+        ResumeInput,
+        ResumeRecorded,
+        StartPlanInput,
+        StepInput,
+        StepResult,
+    )
+
+ACTIVITY: dict[str, Any] = {
+    "start_to_close_timeout": timedelta(minutes=2),
+    "retry_policy": RetryPolicy(
+        initial_interval=timedelta(seconds=1),
+        maximum_interval=timedelta(seconds=30),
+        maximum_attempts=5,
+    ),
+}
+# A blocked step re-checks its holds at least this often (holds can also change outside it).
+HOLD_RECHECK = timedelta(hours=24)
+
+
+def lifecycle_workflow_id(case_id: object) -> str:
+    return f"lifecycle-{case_id}"
+
+
+@workflow.defn(name="CaseLifecycleWorkflow")
+class CaseLifecycleWorkflow(PydanticAIWorkflow):
+    __pydantic_ai_agents__ = [pre_demand_checklist_agent]  # noqa: RUF012
+
+    def __init__(self) -> None:
+        self._case_id: UUID | None = None
+        self._plan: PlanStarted | None = None
+        self._spec: WorkflowSpec | None = None
+        self._state: LifecycleState = "starting"
+        self._stage: str | None = None
+        self._step: str | None = None
+        self._visits: dict[str, int] = {}
+        self._steps_run = 0
+        self._previous_task_id: UUID | None = None
+        # approvals
+        self._pending_approval_id: UUID | None = None
+        self._decision: DecisionRecorded | None = None
+        self._decision_notes: str | None = None
+        self._deciding = False
+        self._feedback: str | None = None
+        self._last_reviewer_id: UUID | None = None
+        # holds / interrupts / waiting
+        self._interrupt: Target | None = None
+        self._holds_version = 0
+        self._blocked_by: list[str] = []
+        self._waiting_until: Any = None
+        # escalation
+        self._escalation_reason: str | None = None
+        self._escalation_task_id: UUID | None = None
+        self._resume: Target | None = None
+        self._ending: str | None = None
+
+    # ------------------------------------------------------------ queries
+
+    @workflow.query
+    def progress(self) -> LifecycleProgress:
+        return LifecycleProgress(
+            workflow_key=self._plan.workflow_key if self._plan else None,
+            version=self._plan.version if self._plan else None,
+            plan_id=self._plan.plan_id if self._plan else None,
+            state=self._state,
+            stage=self._stage,
+            step=self._step,
+            pending_approval_id=self._pending_approval_id,
+            waiting_until=self._waiting_until,
+            blocked_by=list(self._blocked_by),
+            escalation_reason=self._escalation_reason,
+            ending=self._ending,
+            steps_run=self._steps_run,
+        )
+
+    # ------------------------------------------------------------ updates (people)
+
+    def _require_running(self) -> WorkflowSpec:
+        if self._spec is None:
+            raise ValueError("The lifecycle is still starting")
+        if self._state == "ended":
+            raise ValueError("The lifecycle has ended")
+        return self._spec
+
+    @workflow.update
+    async def submit_decision(self, decision: DecisionInput) -> DecisionRecorded:
+        self._deciding = True
+        try:
+            recorded = await workflow.execute_activity_method(
+                LifecycleActivities.record_decision, decision, **ACTIVITY
+            )
+        finally:
+            self._deciding = False
+        self._decision_notes = decision.notes
+        self._decision = recorded
+        return recorded
+
+    @submit_decision.validator
+    def _validate_decision(self, decision: DecisionInput) -> None:
+        self._require_running()
+        if self._pending_approval_id is None:
+            raise ValueError("No approval is pending for this case")
+        if decision.approval_id != self._pending_approval_id:
+            raise ValueError("This approval is not the one pending for this case")
+        if self._decision is not None or self._deciding:
+            raise ValueError("A decision for this approval was already submitted")
+
+    @workflow.update
+    async def report_event(self, event: ReportEventInput) -> EventReported:
+        spec = self._require_running()
+        hold_type = spec.events[event.event_type].hold
+        hold_spec = spec.holds[hold_type]
+        assert self._case_id is not None
+        hold = await workflow.execute_activity_method(
+            LifecycleActivities.open_hold,
+            OpenHoldInput(
+                case_id=self._case_id,
+                request_id=workflow.uuid4(),
+                hold_type=hold_type,
+                title=hold_spec.title,
+                restricts=list(hold_spec.restricts),
+                source="event",
+                event_type=event.event_type,
+                reported_by_user_id=event.reported_by_user_id,
+                note=event.note,
+            ),
+            **ACTIVITY,
+        )
+        self._holds_version += 1
+        if hold_spec.on_open is not None and self._state != "ended":
+            self._interrupt = parse_transition(
+                hold_spec.on_open, spec, self._stage or spec.start_stage, None
+            )
+        return EventReported(event_type=event.event_type, hold=hold)
+
+    @report_event.validator
+    def _validate_event(self, event: ReportEventInput) -> None:
+        spec = self._require_running()
+        if event.event_type not in spec.events:
+            raise ValueError(f"Unknown event {event.event_type!r}; known: {sorted(spec.events)}")
+
+    @workflow.update
+    async def release_hold(self, request: ReleaseHoldInput) -> HoldReleased:
+        spec = self._require_running()
+        assert self._case_id is not None
+        released = await workflow.execute_activity_method(
+            LifecycleActivities.release_hold,
+            ReleaseHoldRequest(
+                case_id=self._case_id,
+                hold_id=request.hold_id,
+                user_id=request.user_id,
+                notes=request.notes,
+                release_roles={k: list(h.release_roles) for k, h in spec.holds.items()},
+                default_release_roles=list(spec.default_release_roles),
+            ),
+            **ACTIVITY,
+        )
+        self._holds_version += 1
+        return released
+
+    @release_hold.validator
+    def _validate_release(self, request: ReleaseHoldInput) -> None:
+        self._require_running()
+
+    @workflow.update
+    async def resume(self, request: ResumeInput) -> ResumeRecorded:
+        spec = self._require_running()
+        assert self._case_id is not None and self._escalation_task_id is not None
+        target = parse_transition(request.target, spec, self._stage or spec.start_stage, None)
+        recorded = await workflow.execute_activity_method(
+            LifecycleActivities.record_resume,
+            RecordResumeInput(
+                case_id=self._case_id,
+                task_id=self._escalation_task_id,
+                target=request.target,
+                user_id=request.user_id,
+                notes=request.notes,
+            ),
+            **ACTIVITY,
+        )
+        self._resume = target
+        return recorded
+
+    @resume.validator
+    def _validate_resume(self, request: ResumeInput) -> None:
+        spec = self._require_running()
+        if self._state != "escalated" or self._resume is not None:
+            raise ValueError("The case is not waiting for a person to resume it")
+        try:
+            target = parse_transition(request.target, spec, self._stage or spec.start_stage, None)
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f"Invalid target {request.target!r}: {exc}") from None
+        if target.kind not in ("step", "end"):
+            raise ValueError("Resume to stage:<key>, step:<id> or end:<ending>")
+
+    # ------------------------------------------------------------ main loop
+
+    @workflow.run
+    async def run(self, params: LifecycleInput) -> LifecycleResult:
+        self._case_id = params.case_id
+        self._plan = await workflow.execute_activity_method(
+            LifecycleActivities.start_plan,
+            StartPlanInput(
+                case_id=params.case_id,
+                plan_id=params.plan_id or workflow.uuid4(),
+                workflow_key=params.workflow_key,
+                definition_id=params.definition_id,
+            ),
+            **ACTIVITY,
+        )
+        self._spec = WorkflowSpec.model_validate(self._plan.definition)
+        self._visits = dict(params.visits)
+        self._feedback = params.feedback
+        self._last_reviewer_id = params.last_reviewer_id
+        self._steps_run = params.steps_run
+        if params.stage and params.step:  # continued-as-new
+            self._stage = params.stage
+            target = Target("step", stage=params.stage, step=params.step)
+        else:
+            start = self._spec.start_stage
+            target = parse_transition(f"stage:{start}", self._spec, start, None)
+        self._state = "running"
+        result = await self._drive(params, target)
+        await workflow.wait_condition(workflow.all_handlers_finished)
+        return result
+
+    async def _drive(self, params: LifecycleInput, target: Target) -> LifecycleResult:
+        spec = self._spec
+        assert spec is not None and self._plan is not None and self._case_id is not None
+        escalation_reason = ""
+        while True:
+            if self._interrupt is not None:
+                target, self._interrupt = self._interrupt, None
+            if target.kind == "end":
+                assert target.name is not None
+                return await self._end(target.name)
+            if target.kind == "escalate":
+                target = await self._escalate(escalation_reason or "escalated")
+                continue
+            assert target.stage is not None and target.step is not None
+            if workflow.info().is_continue_as_new_suggested():
+                await workflow.wait_condition(workflow.all_handlers_finished)
+                workflow.continue_as_new(
+                    params.model_copy(
+                        update={
+                            "plan_id": self._plan.plan_id,
+                            "definition_id": self._plan.definition_id,
+                            "stage": target.stage,
+                            "step": target.step,
+                            "visits": dict(self._visits),
+                            "feedback": self._feedback,
+                            "last_reviewer_id": self._last_reviewer_id,
+                            "steps_run": self._steps_run,
+                        }
+                    )
+                )
+
+            step = spec.step(target.stage, target.step)
+            key = f"{target.stage}/{step.id}"
+            visit = self._visits.get(key, 0) + 1
+            if visit > step.max_visits:
+                escalation_reason = f"{key} reached its limit of {step.max_visits} runs"
+                target = Target("escalate")
+                continue
+            self._visits[key] = visit
+            stage_changed = target.stage != self._stage
+            self._stage, self._step = target.stage, step.id
+            self._state = "running"
+            self._steps_run += 1
+            task_id = workflow.uuid4()
+            await workflow.execute_activity_method(
+                LifecycleActivities.begin_step,
+                BeginStepInput(
+                    case_id=self._case_id,
+                    plan_id=self._plan.plan_id,
+                    task_id=task_id,
+                    stage=target.stage,
+                    step=step.id,
+                    kind=step.kind,
+                    title=step.title,
+                    visit=visit,
+                    stage_changed=stage_changed,
+                ),
+                **ACTIVITY,
+            )
+
+            denied = await self._gate(step)
+            if denied == INTERRUPTED:
+                await self._finish_step(task_id, "cancelled", INTERRUPTED, "interrupted by a hold")
+                continue
+            if denied is not None:
+                await self._finish_step(task_id, "failed", "gate_denied", denied, "escalate")
+                escalation_reason = f"{key}: {denied}"
+                target = Target("escalate")
+                continue
+
+            try:
+                result = await self._run_step(step, task_id)
+            except ActivityError as exc:  # failed after its retries, or a permanent error
+                result = StepResult(outcome=SYSTEM_FAILURE, detail=_cause(exc))
+            if result.outcome == INTERRUPTED:
+                await self._finish_step(task_id, "cancelled", INTERRUPTED, "interrupted by a hold")
+                continue
+
+            transition = step.outcomes.get(result.outcome, "escalate")
+            following = parse_transition(transition, spec, target.stage, step.id)
+            if following.kind == "hold":
+                await self._open_hold(following.name or "", task_id)
+                following = after_hold(spec, following)
+            await self._finish_step(
+                task_id,
+                "failed" if result.outcome == SYSTEM_FAILURE else "completed",
+                result.outcome,
+                result.detail,
+                transition,
+                result.refs,
+            )
+            if following.kind == "escalate":
+                escalation_reason = f"{key}: {result.outcome} ({result.detail})"[:400]
+            self._previous_task_id = task_id
+            target = following
+
+    # ------------------------------------------------------------ helpers
+
+    async def _finish_step(
+        self,
+        task_id: UUID,
+        status: str,
+        outcome: str,
+        detail: str,
+        transition: str = "",
+        refs: dict[str, str] | None = None,
+    ) -> None:
+        assert self._case_id is not None
+        await workflow.execute_activity_method(
+            LifecycleActivities.finish_step,
+            FinishStepInput(
+                case_id=self._case_id,
+                task_id=task_id,
+                status=status,  # type: ignore[arg-type]
+                outcome=outcome,
+                detail=detail,
+                transition=transition,
+                refs=refs or {},
+            ),
+            **ACTIVITY,
+        )
+
+    async def _open_hold(self, hold_type: str, task_id: UUID) -> None:
+        assert self._spec is not None and self._case_id is not None
+        hold_spec = self._spec.holds[hold_type]
+        await workflow.execute_activity_method(
+            LifecycleActivities.open_hold,
+            OpenHoldInput(
+                case_id=self._case_id,
+                request_id=workflow.uuid4(),
+                hold_type=hold_type,
+                title=hold_spec.title,
+                restricts=list(hold_spec.restricts),
+                source="step",
+                source_task_id=task_id,
+            ),
+            **ACTIVITY,
+        )
+        self._holds_version += 1
+
+    async def _gate(self, step: Step) -> str | None:
+        """None: allowed. INTERRUPTED: a hold routed the case away. Else: why it is denied."""
+        if not step.capabilities:
+            return None
+        assert self._case_id is not None and self._plan is not None
+        while True:
+            gate = await workflow.execute_activity_method(
+                LifecycleActivities.can_act,
+                GateInput(
+                    case_id=self._case_id,
+                    plan_id=self._plan.plan_id,
+                    capabilities=list(step.capabilities),
+                ),
+                **ACTIVITY,
+            )
+            if gate.missing_signoffs:
+                return "; ".join(gate.missing_signoffs)
+            if gate.allowed:
+                self._blocked_by = []
+                self._state = "running"
+                return None
+            self._state = "blocked"
+            self._blocked_by = [f"{h.hold_type} ({h.id})" for h in gate.blocking_holds]
+            seen = self._holds_version
+            with contextlib.suppress(TimeoutError):
+                await workflow.wait_condition(
+                    lambda seen=seen: self._holds_version != seen or self._interrupt is not None,  # type: ignore[misc]
+                    timeout=HOLD_RECHECK,
+                )
+            if self._interrupt is not None:
+                self._blocked_by = []
+                return INTERRUPTED
+
+    async def _run_step(self, step: Step, task_id: UUID) -> StepResult:
+        assert self._case_id is not None and self._plan is not None
+        common = {"case_id": self._case_id, "plan_id": self._plan.plan_id, "task_id": task_id}
+        if step.kind == "check":
+            return await workflow.execute_activity_method(
+                LifecycleActivities.run_check,
+                StepInput(**common, name=step.check or "", params=step.params),
+                **ACTIVITY,
+            )
+        if step.kind == "integration":
+            return await workflow.execute_activity_method(
+                LifecycleActivities.call_integration,
+                StepInput(
+                    **common, name=step.operation or "", provider=step.provider, params=step.params
+                ),
+                **ACTIVITY,
+            )
+        if step.kind == "document":
+            return await workflow.execute_activity_method(
+                LifecycleActivities.generate_document,
+                StepInput(**common, name=step.template or "", params=step.params),
+                **ACTIVITY,
+            )
+        if step.kind == "action":
+            return await workflow.execute_activity_method(
+                LifecycleActivities.run_action,
+                StepInput(
+                    **common,
+                    name=step.action or "",
+                    params=step.params,
+                    actor_user_id=self._last_reviewer_id,
+                ),
+                **ACTIVITY,
+            )
+        if step.kind == "wait":
+            return await self._wait(step, task_id)
+        if step.kind == "approval":
+            return await self._approval(step, task_id)
+        return await self._agent(step, task_id)
+
+    async def _approval(self, step: Step, task_id: UUID) -> StepResult:
+        assert self._case_id is not None and self._plan is not None
+        approval_id = await workflow.execute_activity_method(
+            LifecycleActivities.request_approval,
+            RequestApprovalInput(
+                case_id=self._case_id,
+                plan_id=self._plan.plan_id,
+                task_id=task_id,
+                rule_key=step.approval_rule or "",
+                title=step.title,
+                context_task_id=self._previous_task_id,
+            ),
+            **ACTIVITY,
+        )
+        # Durable wait: no worker is held; survives restarts; resumes on the Update.
+        self._state = "awaiting_approval"
+        self._pending_approval_id = approval_id
+        self._decision = None
+        await workflow.wait_condition(
+            lambda: (
+                (self._decision is not None or self._interrupt is not None) and not self._deciding
+            )
+        )
+        decision, self._decision = self._decision, None
+        self._pending_approval_id = None
+        self._state = "running"
+        if decision is None:  # a hold routed the case elsewhere
+            await workflow.execute_activity_method(
+                LifecycleActivities.withdraw_approval, approval_id, **ACTIVITY
+            )
+            return StepResult(outcome=INTERRUPTED)
+        self._last_reviewer_id = decision.reviewer_user_id
+        if decision.status == "changes_requested":
+            self._feedback = self._decision_notes
+        return StepResult(
+            outcome=decision.status,
+            detail=f"{decision.status} by reviewer",
+            refs={"approval_id": str(approval_id)},
+        )
+
+    async def _wait(self, step: Step, task_id: UUID) -> StepResult:
+        assert self._case_id is not None
+        info = await workflow.execute_activity_method(
+            LifecycleActivities.open_deadline,
+            DeadlineInput(case_id=self._case_id, task_id=task_id, rule_key=step.wait_rule or ""),
+            **ACTIVITY,
+        )
+        self._state = "waiting"
+        self._waiting_until = info.due_at
+        remaining = info.due_at - workflow.now()
+        if remaining > timedelta(0):
+            # Durable timer: survives restarts, no worker held; a routing hold cuts it short.
+            with contextlib.suppress(TimeoutError):
+                await workflow.wait_condition(
+                    lambda: self._interrupt is not None, timeout=remaining
+                )
+        self._waiting_until = None
+        if self._interrupt is not None:
+            return StepResult(outcome=INTERRUPTED)
+        await workflow.execute_activity_method(
+            LifecycleActivities.complete_deadline, info.deadline_id, **ACTIVITY
+        )
+        return StepResult(
+            outcome="elapsed",
+            detail=f"until {info.due_at.isoformat()} ({info.rule_ref})",
+            refs={"deadline_id": str(info.deadline_id)},
+        )
+
+    async def _agent(self, step: Step, task_id: UUID) -> StepResult:
+        assert self._case_id is not None
+        if step.agent != "pre_demand_checklist":
+            raise ValueError(f"No runner for agent {step.agent!r}")
+        prepared = await workflow.execute_activity_method(
+            LifecycleActivities.prepare_agent,
+            PrepareAgentInput(
+                case_id=self._case_id,
+                task_id=task_id,
+                agent=step.agent,
+                execution_id=workflow.uuid4(),
+            ),
+            **ACTIVITY,
+        )
+        items = list(step.params["checklist"])
+        try:
+            run = await pre_demand_checklist_agent.run(
+                build_checklist_prompt(self._case_id, items),
+                deps=ChecklistDeps(case_id=self._case_id, item_keys=tuple(i["key"] for i in items)),
+                instructions=build_instructions(prepared.system_prompt, self._feedback),
+                model_settings=prepared.model_settings,  # type: ignore[arg-type]
+            )
+        except (AgentRunError, ActivityError) as exc:
+            error_code, _ = agent_error_code(exc)
+            await workflow.execute_activity_method(
+                LifecycleActivities.record_agent_failure,
+                RecordAgentFailureInput(
+                    case_id=self._case_id, task_id=task_id, prepared=prepared, error_code=error_code
+                ),
+                **ACTIVITY,
+            )
+            return StepResult(outcome=SYSTEM_FAILURE, detail=error_code)
+        self._feedback = None
+        return await workflow.execute_activity_method(
+            LifecycleActivities.record_agent_result,
+            RecordAgentResultInput(
+                case_id=self._case_id,
+                task_id=task_id,
+                prepared=prepared,
+                output=run.output.model_dump(mode="json"),
+                usage={
+                    "input_tokens": run.usage.input_tokens,
+                    "output_tokens": run.usage.output_tokens,
+                    "requests": run.usage.requests,
+                },
+            ),
+            **ACTIVITY,
+        )
+
+    async def _escalate(self, reason: str) -> Target:
+        """Off the map: wait (durably) for a person to say where the case continues."""
+        assert self._case_id is not None and self._plan is not None
+        task_id = workflow.uuid4()
+        self._state = "escalated"
+        self._escalation_reason = reason
+        self._escalation_task_id = task_id
+        self._resume = None
+        await workflow.execute_activity_method(
+            LifecycleActivities.escalate,
+            EscalateInput(
+                case_id=self._case_id,
+                plan_id=self._plan.plan_id,
+                task_id=task_id,
+                reason=reason,
+                stage=self._stage,
+            ),
+            **ACTIVITY,
+        )
+        await workflow.wait_condition(
+            lambda: self._resume is not None or self._interrupt is not None
+        )
+        target, self._resume = self._resume, None
+        self._escalation_reason = None
+        self._state = "running"
+        return target or Target("escalate")  # an interrupt is picked up by the main loop
+
+    async def _end(self, ending_name: str) -> LifecycleResult:
+        assert self._spec is not None and self._plan is not None and self._case_id is not None
+        ending = self._spec.endings[ending_name]
+        await workflow.execute_activity_method(
+            LifecycleActivities.finish_plan,
+            FinishPlanInput(
+                case_id=self._case_id,
+                plan_id=self._plan.plan_id,
+                ending=ending_name,
+                title=ending.title,
+                case_status=ending.case_status,
+                closure_reason=ending.closure_reason,
+            ),
+            **ACTIVITY,
+        )
+        self._state = "ended"
+        self._ending = ending_name
+        return LifecycleResult(
+            case_id=self._case_id,
+            plan_id=self._plan.plan_id,
+            ending=ending_name,
+            final_stage=self._stage,
+            steps_run=self._steps_run,
+        )
+
+
+def _cause(exc: BaseException) -> str:
+    cause: BaseException | None = exc
+    while getattr(cause, "cause", None) is not None:
+        cause = cause.cause  # type: ignore[union-attr]
+    return (getattr(cause, "message", None) or str(cause))[:300]

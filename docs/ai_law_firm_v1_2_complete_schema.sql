@@ -1,5 +1,6 @@
 -- AI Law Firm V1.2 | Single firm | PostgreSQL 16+ with pgvector
--- Canonical schema: 35 business tables, derived from V1.1 DDL + finalized V1.2 diagrams/guides.
+-- Canonical schema: 36 business tables (the 35 V1.2 tables + workflow_definitions, revision 6),
+-- derived from V1.1 DDL + finalized V1.2 diagrams/guides.
 -- For a FRESH, EMPTY development database; NOT an in-place ALTER migration.
 -- Embedding: vector(1536) reflects V1.2 docs; verify model dimensionality BEFORE ingesting chunks.
 -- API must enforce access control, client-scope and capability checks. No tenant RLS is installed.
@@ -12,6 +13,7 @@
 -- Revision 2 (approved fixes, see schema_decisions_v1_2.md #20-#24): append-only case_events/audit_events,
 -- restricted users.roles, self-rooted document families, updated_at triggers, no pgcrypto
 -- (gen_random_uuid() is built into PostgreSQL 13+).
+-- Revision 6 (schema_decisions_v1_2.md #38): workflow_definitions - versioned case-lifecycle definitions.
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -233,6 +235,22 @@ CREATE TABLE policy_rules (
  UNIQUE (rule_key, version)
 );
 
+-- Case-lifecycle workflow definitions (revision 6, decision #38): versioned, authored in
+-- workflow_definitions/*.yaml; each case's plan (agent_plans) pins the version it runs on.
+CREATE TABLE workflow_definitions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ workflow_key text NOT NULL, version int NOT NULL CHECK (version > 0),
+ title text NOT NULL, description text,
+ definition jsonb NOT NULL DEFAULT '{}'::jsonb, definition_sha256 text NOT NULL,
+ client_id uuid,
+ status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','approved','retired')),
+ effective_from timestamptz, effective_until timestamptz,
+ approved_by_user_id uuid,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE (workflow_key, version),
+ CHECK (effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from)
+);
+
 -- DOCUMENTS, CORRESPONDENCE, AND UNIVERSAL INBOX
 CREATE TABLE documents (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -416,6 +434,7 @@ CREATE INDEX idx_account_tx_date ON account_transactions(account_id, effective_d
 CREATE INDEX idx_payment_provider ON payment_records(provider, provider_payment_id);
 CREATE INDEX idx_audit_case ON audit_events(case_id, occurred_at DESC);
 CREATE INDEX idx_ops_pending ON integration_operations(status,created_at) WHERE status IN ('pending','reconciliation_required');
+CREATE INDEX idx_workflow_definitions_in_force ON workflow_definitions(workflow_key) WHERE status='approved';
 
 -- Relationships (FKs) reconstructed from the V1.1 SQL and V1.2 ERDs.
 ALTER TABLE accounts ADD CONSTRAINT uq_accounts_id_client UNIQUE (id, client_id);
@@ -496,6 +515,8 @@ ALTER TABLE sop_documents ADD CONSTRAINT fk_sop_documents_approved_by FOREIGN KE
 ALTER TABLE policy_rules ADD CONSTRAINT fk_policy_rules_approved_by FOREIGN KEY (approved_by_user_id) REFERENCES users(id);
 ALTER TABLE lawsuits ADD CONSTRAINT fk_lawsuits_assigned_attorney FOREIGN KEY (assigned_attorney_id) REFERENCES users(id);
 ALTER TABLE integrations ADD CONSTRAINT fk_integrations_client FOREIGN KEY (client_id) REFERENCES clients(id);
+ALTER TABLE workflow_definitions ADD CONSTRAINT fk_workflow_definitions_client_id FOREIGN KEY (client_id) REFERENCES clients(id);
+ALTER TABLE workflow_definitions ADD CONSTRAINT fk_workflow_definitions_approved_by FOREIGN KEY (approved_by_user_id) REFERENCES users(id);
 
 -- Execution scope must match its associated task (when supplied).
 CREATE FUNCTION validate_execution_scope_v12() RETURNS trigger LANGUAGE plpgsql AS $$

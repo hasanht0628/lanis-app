@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     health_check_timeout_seconds: float = Field(default=3.0, gt=0)
     # base64 of 32 random bytes; encrypts SSNs at rest (app/core/pii.py). Interim until AWS KMS.
     pii_encryption_key: SecretStr | None = None
+    # Local object storage (documents, vendor responses), encrypted with PII_ENCRYPTION_KEY.
+    # Interim until S3 + KMS.
+    storage_dir: Path = PROJECT_ROOT / ".data" / "objects"
 
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)  # type: ignore[arg-type]
     temporal: TemporalSettings = Field(default_factory=TemporalSettings)

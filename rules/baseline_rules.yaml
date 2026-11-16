@@ -134,3 +134,69 @@ rules:
     enforcement_type: require_approval
     parameters:
       approver_roles: [attorney, reviewer]
+
+  # ------------------------------------------------------------ case lifecycle (workflow_definitions/)
+  # Referenced by key from the workflow definition. Timings marked `needs_attorney_confirmation`
+  # come from the firm's 2023 collections lifecycle map (Levy & Associates) and must be confirmed
+  # against current law and client contracts before production use.
+  - rule_key: lifecycle.approval.intake_review
+    description: A flagged placement needs a reviewer's or attorney's review before work starts.
+    capability: review_intake
+    enforcement_type: require_approval
+    parameters:
+      approval_type: intake_review
+      approver_roles: [attorney, reviewer]
+
+  - rule_key: lifecycle.approval.pre_demand
+    description: Attorney pre-demand review and sign-off before the validation notice is sent.
+    capability: send_validation_notice
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review # the approvals trigger requires the attorney role
+      approver_roles: [attorney]
+
+  - rule_key: lifecycle.approval.litigious_review
+    description: An attorney decides whether a litigious-consumer match is the same person.
+    capability: release_hold
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review
+      approver_roles: [attorney]
+
+  - rule_key: lifecycle.approval.closing_review
+    description: An attorney approves closing an account and returning it to the client.
+    capability: close_case
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review
+      approver_roles: [attorney]
+
+  # Sign-off gate, checked in code before ANY step that uses the capability, whatever the
+  # workflow definition says: no validation notice without an approved attorney pre-demand
+  # review in the case's current plan.
+  - rule_key: lifecycle.signoff.send_validation_notice
+    description: No validation notice without an approved attorney pre-demand review of this case.
+    capability: send_validation_notice
+    enforcement_type: require_approval
+    parameters:
+      approval_rule: lifecycle.approval.pre_demand
+
+  - rule_key: lifecycle.scrub.scra_max_age_pre_demand
+    description: The SCRA result must be no older than this at the attorney pre-demand review.
+    capability: send_validation_notice
+    enforcement_type: deadline_check
+    parameters:
+      max_age_days: 30
+      source: Collections lifecycle map (Levy & Associates, 2023), stage 03
+      needs_attorney_confirmation: true
+
+  - rule_key: lifecycle.suit.earliest_after_notice
+    description: Suit may not be filed until this many days after the validation notice was mailed.
+    capability: file_lawsuit
+    enforcement_type: deadline_check
+    parameters:
+      days: 45
+      from_event: validation_notice.mailed
+      deadline_type: suit_earliest_date
+      source: Collections lifecycle map (Levy & Associates, 2023), stage 06
+      needs_attorney_confirmation: true

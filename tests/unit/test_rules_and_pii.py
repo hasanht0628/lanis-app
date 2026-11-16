@@ -11,13 +11,25 @@ from tests.support.intake_fixtures import RULES_FILE
 
 def test_baseline_rules_file_is_valid() -> None:
     rules = read_rule_file(RULES_FILE)
-    assert len(rules) == 14
+    assert len(rules) == 21
     for rule in rules:
         if rule["rule_key"].startswith("intake."):
             assert rule["parameters"]["outcome"] in ENFORCEMENT_FOR_OUTCOME
-        else:
+        elif rule["rule_key"].startswith(("agent_action.", "lifecycle.approval.")):
             assert rule["enforcement_type"] == "require_approval"
+            assert rule["parameters"]["approver_roles"]
         assert rule["description"] and rule["capability"]
+
+
+def test_lifecycle_timings_are_marked_for_attorney_confirmation() -> None:
+    timed = [r for r in read_rule_file(RULES_FILE) if r.get("enforcement_type") == "deadline_check"]
+    assert {r["rule_key"] for r in timed} == {
+        "lifecycle.scrub.scra_max_age_pre_demand",
+        "lifecycle.suit.earliest_after_notice",
+    }
+    for rule in timed:
+        assert rule["parameters"]["needs_attorney_confirmation"] is True
+        assert rule["parameters"]["source"]
 
 
 def test_placeholder_minimum_is_marked() -> None:

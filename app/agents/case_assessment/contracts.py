@@ -69,6 +69,7 @@ class ConsumerRecord(_Frozen):
     email_count: int
     phone_count: int
     address_count: int
+    address_states: list[str] = Field(default_factory=list)  # state codes only, no street
     identity_review_status: str
 
 

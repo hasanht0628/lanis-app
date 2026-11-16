@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents assess approvals decide intake eval-intake smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows assess approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -27,9 +27,9 @@ api: ## Run FastAPI with hot reload on :8000
 worker: ## Run the Temporal worker
 	uv run python -m app.orchestration.worker
 
-intake: ## Durable intake via Temporal (needs `make worker`; calls Claude per case; assess=true also assesses), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
-	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [assess=true]' && exit 2)
-	uv run python scripts/intake.py --client "$(client)" --file "$(file)" $(if $(filter true,$(assess)),--assess,)
+intake: ## Durable intake via Temporal (needs `make worker`; calls Claude per case; assess=true also assesses, lifecycle=true starts each case's lifecycle), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
+	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [assess=true] [lifecycle=true]' && exit 2)
+	uv run python scripts/intake.py --client "$(client)" --file "$(file)" $(if $(filter true,$(assess)),--assess,) $(if $(filter true,$(lifecycle)),--lifecycle,)
 
 eval-intake: ## Score intake against the 22 NPF test cases - REAL Claude calls (~$1)
 	uv run pytest -m live_llm tests/integration/test_live_intake_eval.py -s
@@ -45,6 +45,27 @@ decide: ## Decide an approval, e.g. `make decide approval=<id> decision=approve 
 	@test -n "$(approval)" -a -n "$(decision)" -a -n "$(reviewer)" || (echo 'usage: make decide approval=<id> decision=approve|reject|request_changes reviewer=<email> [notes="..."]' && exit 2)
 	uv run python scripts/approvals.py decide --approval "$(approval)" --decision "$(decision)" --reviewer "$(reviewer)" --notes "$(notes)"
 
+# ---------------------------------------------------------------- case lifecycle
+lifecycle: ## Start a case's lifecycle workflow (needs `make worker`), e.g. `make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]`
+	@test -n "$(case)" || (echo "usage: make lifecycle case=SYN-00002 [fake=provider=outcome]" && exit 2)
+	uv run python scripts/lifecycle.py start $(case) $(if $(fake),--fake $(fake),)
+
+case-status: ## Where a case is in its lifecycle, e.g. `make case-status case=SYN-00002`
+	@test -n "$(case)" || (echo "usage: make case-status case=SYN-00002" && exit 2)
+	uv run python scripts/lifecycle.py status $(case)
+
+case-event: ## Report an event (opens a hold), e.g. `make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."`
+	@test -n "$(case)" -a -n "$(event)" -a -n "$(by)" || (echo 'usage: make case-event case=<case> event=<event> by=<email> [note="..."]' && exit 2)
+	uv run python scripts/lifecycle.py event $(case) $(event) --by "$(by)" $(if $(note),--note "$(note)",)
+
+release-hold: ## Release a hold, e.g. `make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com`
+	@test -n "$(case)" -a -n "$(hold)" -a -n "$(by)" || (echo 'usage: make release-hold case=<case> hold=<id> by=<email> [note="..."]' && exit 2)
+	uv run python scripts/lifecycle.py release $(case) $(hold) --by "$(by)" $(if $(note),--note "$(note)",)
+
+resume: ## Continue an escalated case, e.g. `make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com`
+	@test -n "$(case)" -a -n "$(to)" -a -n "$(by)" || (echo 'usage: make resume case=<case> to=stage:<key>|step:<id>|end:<ending> by=<email> [note="..."]' && exit 2)
+	uv run python scripts/lifecycle.py resume $(case) $(to) --by "$(by)" $(if $(note),--note "$(note)",)
+
 # ---------------------------------------------------------------- database
 migrate: ## Apply database migrations
 	uv run alembic upgrade head
@@ -57,6 +78,9 @@ load-agents: ## Load agents/definitions.yaml (changed prompts -> new agent versi
 
 load-rules: ## Load rules/*.yaml into policy_rules (changed rules -> new versions)
 	uv run python scripts/load_rules.py
+
+load-workflows: ## Validate + load workflow_definitions/*.yaml (changed definitions -> new versions)
+	uv run python scripts/load_workflows.py
 
 psql: ## Open psql on the app database
 	docker compose exec postgres psql -U lanis -d lanis

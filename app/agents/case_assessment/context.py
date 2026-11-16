@@ -117,6 +117,13 @@ async def load_consumer(session: AsyncSession, case_id: UUID) -> ConsumerRecord:
         email_count=_count(row.contact_data, "emails"),
         phone_count=_count(row.contact_data, "phones"),
         address_count=_count(row.contact_data, "addresses"),
+        address_states=sorted(
+            {
+                str(a["state"])
+                for a in (row.contact_data or {}).get("addresses") or []
+                if isinstance(a, dict) and a.get("state")
+            }
+        ),
         identity_review_status=row.identity_review_status,
     )
 

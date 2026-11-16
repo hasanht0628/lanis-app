@@ -1,4 +1,4 @@
-"""All ORM models - the 35 business tables of the V1.2 single-firm schema.
+"""All ORM models - the 36 business tables of the V1.2 single-firm schema (35 + revision 6).
 
 Source of truth: docs/ai_law_firm_v1_2_complete_schema.sql (+ docs/schema_decisions_v1_2.md).
 Importing this package registers every table on Base.metadata (Alembic relies on that).
@@ -14,6 +14,7 @@ from app.db.models.agents import (
     PolicyRule,
     SopChunk,
     SopDocument,
+    WorkflowDefinition,
 )
 from app.db.models.communications import (
     Communication,
@@ -86,4 +87,5 @@ __all__ = [
     "SopDocument",
     "User",
     "UserRole",
+    "WorkflowDefinition",
 ]

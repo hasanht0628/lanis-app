@@ -1,0 +1,324 @@
+"""The workflow definition format (authored in workflow_definitions/*.yaml) and its validation.
+
+A definition is a state machine:
+* stages, in order; each stage is a list of steps
+* a step has ONE kind (check / integration / agent / approval / document / action / wait), the
+  capabilities it uses (checked against active holds before it runs) and an `outcomes` map:
+  outcome -> transition
+* transitions (strings, easy to edit):
+    next            the next step of the same stage
+    step:<id>       another step of the same stage
+    stage:<key>     the first step of another stage
+    hold:<type>     open a hold of that type, then follow the hold's `on_open` (or `next`)
+    end:<ending>    finish the lifecycle (endings say what happens to the case)
+    escalate        stop and ask a person (they choose where the case continues)
+* holds: types that can be opened at any stage, what they block and who may release them
+* events: things reported from outside (mail, calls...) at any stage, and the hold they open
+
+Static validation proves that every referenced block exists, every possible outcome of every step
+is mapped, every target exists and every stage can be reached - before a definition is loaded.
+Pure (no I/O): also imported by workflow code.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.lifecycle.catalog import (
+    CASE_END_STATUSES,
+    STEP_KINDS,
+    SYSTEM_FAILURE,
+    outcomes_for,
+)
+
+VALID_ROLES = ("firm_admin", "attorney", "reviewer", "operator", "client_viewer")
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Step(_Spec):
+    id: str
+    kind: Literal["check", "integration", "agent", "approval", "document", "action", "wait"]
+    title: str
+    capabilities: list[str] = Field(default_factory=list)
+    # Exactly the field(s) of the step's kind:
+    check: str | None = None
+    provider: str | None = None
+    operation: str | None = None
+    agent: str | None = None
+    approval_rule: str | None = None  # policy_rules key: approver roles + approval type
+    template: str | None = None
+    action: str | None = None
+    wait_rule: str | None = None  # policy_rules key: how long to wait, from which event
+    params: dict[str, Any] = Field(default_factory=dict)
+    outcomes: dict[str, str]
+    max_visits: int = Field(default=3, ge=1)  # loop guard: more visits -> escalate
+
+    @property
+    def ref(self) -> str | tuple[str, str] | None:
+        if self.kind == "integration":
+            return (self.provider or "", self.operation or "")
+        return {
+            "check": self.check,
+            "agent": self.agent,
+            "approval": self.approval_rule,
+            "document": self.template,
+            "action": self.action,
+            "wait": self.wait_rule,
+        }[self.kind]
+
+
+class Stage(_Spec):
+    key: str
+    title: str
+    steps: list[Step] = Field(min_length=1)
+
+
+class HoldType(_Spec):
+    title: str
+    restricts: list[str] = Field(min_length=1)
+    release_roles: list[str] = Field(default_factory=list)  # empty: cannot be released
+    on_open: str | None = None  # transition when the hold opens; None: carry on (`next`)
+
+
+class Ending(_Spec):
+    title: str
+    case_status: str
+    closure_reason: str | None = None
+
+
+class ExternalEvent(_Spec):
+    title: str
+    hold: str
+
+
+class WorkflowSpec(_Spec):
+    workflow_key: str
+    title: str
+    description: str | None = None
+    client_code: str | None = None  # set: only this client's cases may use it
+    start_stage: str
+    stages: list[Stage] = Field(min_length=1)
+    holds: dict[str, HoldType] = Field(default_factory=dict)
+    events: dict[str, ExternalEvent] = Field(default_factory=dict)
+    endings: dict[str, Ending] = Field(min_length=1)
+    # Who may release holds the definition does not describe (e.g. holds created at intake).
+    default_release_roles: list[str] = Field(default_factory=lambda: ["attorney"])
+
+    # ------------------------------------------------------------ navigation
+
+    def stage(self, key: str) -> Stage:
+        for stage in self.stages:
+            if stage.key == key:
+                return stage
+        raise KeyError(f"No stage {key!r}")
+
+    def step(self, stage_key: str, step_id: str) -> Step:
+        for step in self.stage(stage_key).steps:
+            if step.id == step_id:
+                return step
+        raise KeyError(f"No step {step_id!r} in stage {stage_key!r}")
+
+    def next_step(self, stage_key: str, step_id: str) -> Step | None:
+        steps = self.stage(stage_key).steps
+        index = [s.id for s in steps].index(step_id)
+        return steps[index + 1] if index + 1 < len(steps) else None
+
+    def release_roles(self, hold_type: str) -> list[str]:
+        hold = self.holds.get(hold_type)
+        return list(hold.release_roles) if hold else list(self.default_release_roles)
+
+
+# ---------------------------------------------------------------- transitions
+
+
+@dataclass(frozen=True)
+class Target:
+    """A parsed transition."""
+
+    kind: Literal["step", "stage", "hold", "end", "escalate"]
+    stage: str | None = None
+    step: str | None = None
+    name: str | None = None  # hold type / ending
+
+
+def parse_transition(text: str, spec: WorkflowSpec, stage_key: str, step_id: str | None) -> Target:
+    """Resolve a transition string at (stage, step). Raises ValueError if it is invalid."""
+    text = text.strip()
+    if text == "escalate":
+        return Target("escalate")
+    if text == "next":
+        if step_id is None:
+            raise ValueError("`next` is not allowed here")
+        following = spec.next_step(stage_key, step_id)
+        if following is None:
+            raise ValueError(f"`next` after the last step of stage {stage_key!r}")
+        return Target("step", stage=stage_key, step=following.id)
+    kind, _, name = text.partition(":")
+    if not name:
+        raise ValueError(f"Unknown transition {text!r}")
+    if kind == "step":
+        spec.step(stage_key, name)  # KeyError if missing
+        return Target("step", stage=stage_key, step=name)
+    if kind == "stage":
+        first = spec.stage(name).steps[0]
+        return Target("step", stage=name, step=first.id)
+    if kind == "hold":
+        if name not in spec.holds:
+            raise ValueError(f"Unknown hold type {name!r}")
+        return Target("hold", stage=stage_key, step=step_id, name=name)
+    if kind == "end":
+        if name not in spec.endings:
+            raise ValueError(f"Unknown ending {name!r}")
+        return Target("end", name=name)
+    raise ValueError(f"Unknown transition {text!r}")
+
+
+def after_hold(spec: WorkflowSpec, hold: Target) -> Target:
+    """Where a case goes once a `hold:<type>` transition has opened the hold."""
+    assert hold.kind == "hold" and hold.name is not None and hold.stage is not None
+    on_open = spec.holds[hold.name].on_open
+    if on_open is not None:
+        return parse_transition(on_open, spec, hold.stage, None)
+    return parse_transition("next", spec, hold.stage, hold.step)
+
+
+# ---------------------------------------------------------------- validation
+
+
+def validate_definition(spec: WorkflowSpec, *, rule_keys: set[str] | None = None) -> list[str]:
+    """Every problem found (empty list: valid). `rule_keys`: policy rules in force, if known."""
+    problems: list[str] = []
+    stage_keys = [s.key for s in spec.stages]
+    if len(stage_keys) != len(set(stage_keys)):
+        problems.append("duplicate stage key")
+    if spec.start_stage not in stage_keys:
+        problems.append(f"start_stage {spec.start_stage!r} is not a stage")
+
+    for role_list, where in [(spec.default_release_roles, "default_release_roles")] + [
+        (h.release_roles, f"hold {k}") for k, h in spec.holds.items()
+    ]:
+        for role in role_list:
+            if role not in VALID_ROLES:
+                problems.append(f"{where}: unknown role {role!r}")
+
+    for name, ending in spec.endings.items():
+        if ending.case_status not in CASE_END_STATUSES:
+            problems.append(f"ending {name}: case_status must be one of {CASE_END_STATUSES}")
+        if ending.case_status == "closed" and not ending.closure_reason:
+            problems.append(f"ending {name}: a closing ending needs closure_reason")
+
+    for name, event in spec.events.items():
+        if event.hold not in spec.holds:
+            problems.append(f"event {name}: unknown hold {event.hold!r}")
+
+    for name, hold in spec.holds.items():
+        if hold.on_open is not None:
+            if hold.on_open.strip() == "next" or hold.on_open.startswith(("step:", "hold:")):
+                problems.append(f"hold {name}: on_open must be stage:/end:/escalate")
+            else:
+                try:
+                    parse_transition(hold.on_open, spec, spec.stages[0].key, None)
+                except (ValueError, KeyError) as exc:
+                    problems.append(f"hold {name}: on_open {exc}")
+
+    for stage in spec.stages:
+        ids = [s.id for s in stage.steps]
+        if len(ids) != len(set(ids)):
+            problems.append(f"stage {stage.key}: duplicate step id")
+        for step in stage.steps:
+            problems += _validate_step(spec, stage, step, rule_keys)
+
+    if not problems:
+        problems += _unreachable(spec)
+    return problems
+
+
+_KIND_FIELD = {
+    "check": ("check",),
+    "integration": ("provider", "operation"),
+    "agent": ("agent",),
+    "approval": ("approval_rule",),
+    "document": ("template",),
+    "action": ("action",),
+    "wait": ("wait_rule",),
+}
+_ALL_KIND_FIELDS = {f for fields in _KIND_FIELD.values() for f in fields}
+
+
+def _validate_step(
+    spec: WorkflowSpec, stage: Stage, step: Step, rule_keys: set[str] | None
+) -> list[str]:
+    where = f"{stage.key}/{step.id}"
+    problems: list[str] = []
+    assert step.kind in STEP_KINDS
+    wanted = set(_KIND_FIELD[step.kind])
+    for field_name in _ALL_KIND_FIELDS:
+        present = getattr(step, field_name) is not None
+        if field_name in wanted and not present:
+            problems.append(f"{where}: a {step.kind} step needs `{field_name}`")
+        if field_name not in wanted and present:
+            problems.append(f"{where}: `{field_name}` does not belong on a {step.kind} step")
+    if problems:
+        return problems
+
+    possible = outcomes_for(step.kind, step.ref)
+    if possible is None:
+        return [f"{where}: unknown {step.kind} {step.ref!r}"]
+    if step.kind in ("approval", "wait") and rule_keys is not None and step.ref not in rule_keys:
+        problems.append(f"{where}: rule {step.ref!r} is not in force")
+    if step.kind == "agent" and not step.params.get("checklist"):
+        problems.append(f"{where}: an agent step needs params.checklist")
+
+    missing = [o for o in possible if o not in step.outcomes]
+    if missing:
+        problems.append(f"{where}: outcome(s) not handled: {', '.join(missing)}")
+    extra = [o for o in step.outcomes if o not in possible and o != SYSTEM_FAILURE]
+    if extra:
+        problems.append(f"{where}: outcome(s) this step cannot return: {', '.join(extra)}")
+
+    for outcome, transition in step.outcomes.items():
+        try:
+            target = parse_transition(transition, spec, stage.key, step.id)
+            if target.kind == "hold":
+                after_hold(spec, target)
+        except (ValueError, KeyError) as exc:
+            problems.append(f"{where}: outcome {outcome}: {exc}")
+    return problems
+
+
+def _unreachable(spec: WorkflowSpec) -> list[str]:
+    seen: set[tuple[str, str]] = set()
+    start = (spec.start_stage, spec.stage(spec.start_stage).steps[0].id)
+    queue: deque[tuple[str, str]] = deque([start])
+    # Holds opened by outside events can route anywhere their on_open says, from any stage.
+    for event in spec.events.values():
+        on_open = spec.holds[event.hold].on_open
+        if on_open is not None:
+            target = parse_transition(on_open, spec, spec.stages[0].key, None)
+            if target.kind == "step":
+                queue.append((target.stage, target.step))  # type: ignore[arg-type]
+    while queue:
+        position = queue.popleft()
+        if position in seen:
+            continue
+        seen.add(position)
+        stage_key, step_id = position
+        for transition in spec.step(stage_key, step_id).outcomes.values():
+            target = parse_transition(transition, spec, stage_key, step_id)
+            if target.kind == "hold":
+                target = after_hold(spec, target)
+            if target.kind == "step":
+                queue.append((target.stage, target.step))  # type: ignore[arg-type]
+    return [
+        f"{stage.key}/{step.id}: unreachable"
+        for stage in spec.stages
+        for step in stage.steps
+        if (stage.key, step.id) not in seen
+    ]

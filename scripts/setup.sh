@@ -78,6 +78,7 @@ uv run alembic upgrade head
 ok "Migrations applied"
 uv run python scripts/seed.py
 uv run python scripts/load_rules.py
+uv run python scripts/load_workflows.py
 
 # ------------------------------------------------------------------------------------------
 step "6/6 Smoke test"
