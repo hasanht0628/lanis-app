@@ -165,7 +165,7 @@ async def test_rerunning_the_file_never_duplicates_cases(intake_run: dict[str, A
     issues = await fetch(
         name,
         "SELECT validation_issues::text AS v FROM intake_records WHERE batch_id = $1 "
-        "AND record_type = '01'",
+        "AND record_type = '01' AND normalized_external_case_id = '004550699'",
         second.batch_id,
     )
     assert "already_on_file" in issues[0]["v"]

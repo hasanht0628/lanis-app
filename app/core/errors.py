@@ -28,6 +28,10 @@ class NotFoundError(PermanentBusinessError):
     """A requested record does not exist (or is not visible to the caller)."""
 
 
+class ConflictError(PermanentBusinessError):
+    """The request conflicts with the current state (e.g. the same work is already running)."""
+
+
 class PermissionDeniedError(PermanentBusinessError):
     """The caller is authenticated but not allowed to perform this action."""
 

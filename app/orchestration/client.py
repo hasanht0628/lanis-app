@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
 from temporalio.client import Client, TLSConfig
-from temporalio.contrib.pydantic import pydantic_data_converter
 
 from app.core.config import TemporalSettings
 
@@ -28,13 +28,17 @@ def _tls_config(settings: TemporalSettings) -> bool | TLSConfig:
 
 
 async def connect_temporal(settings: TemporalSettings) -> Client:
-    """Connect to Temporal. All payloads use the Pydantic data converter."""
+    """Connect to Temporal.
+
+    PydanticAIPlugin supplies the Pydantic-aware data converter (all our payloads are Pydantic
+    models) and registers the activities of every durable agent used by a workflow.
+    """
     return await Client.connect(
         settings.address,
         namespace=settings.namespace,
         tls=_tls_config(settings),
         api_key=settings.api_key.get_secret_value() if settings.api_key else None,
-        data_converter=pydantic_data_converter,
+        plugins=[PydanticAIPlugin()],
     )
 
 

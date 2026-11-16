@@ -1,9 +1,9 @@
 from uuid import uuid4
 
 import pytest
+from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowFailureError, WorkflowHandle
-from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import ActivityError, ApplicationError, RetryState
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer
@@ -63,5 +63,5 @@ async def test_history_replays_deterministically(workflow_env: WorkflowEnvironme
     handle, _ = await run_hello(
         workflow_env, HelloInput(name="Lanis", wait_seconds=5, fail_first_attempts=1)
     )
-    replayer = Replayer(workflows=WORKFLOWS, data_converter=pydantic_data_converter)
+    replayer = Replayer(workflows=WORKFLOWS, plugins=[PydanticAIPlugin()])
     await replayer.replay_workflow(await handle.fetch_history())

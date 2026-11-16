@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from app.api.errors import register_error_handlers
 from app.api.middleware import add_request_context_middleware
-from app.api.routes import health, workflows
+from app.api.routes import durable, health, workflows
 from app.core.config import Settings, get_settings
 from app.db.session import Database
 from app.observability.logging import configure_logging
@@ -69,7 +69,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
 
     app.include_router(health.router)
-    if settings.is_local:
+    if (
+        settings.is_local
+    ):  # no authentication yet - diagnostic and workflow endpoints are local-only
         app.include_router(workflows.router)
+        app.include_router(durable.router)
 
     return app

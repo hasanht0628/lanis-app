@@ -7,13 +7,13 @@ skipped, so a workflow that sleeps for an hour finishes instantly. No Docker nee
 from collections.abc import AsyncIterator
 
 import pytest
-from temporalio.contrib.pydantic import pydantic_data_converter
+from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
 from temporalio.testing import WorkflowEnvironment
 
 
 @pytest.fixture(scope="session")
 async def workflow_env() -> AsyncIterator[WorkflowEnvironment]:
-    env = await WorkflowEnvironment.start_time_skipping(data_converter=pydantic_data_converter)
+    env = await WorkflowEnvironment.start_time_skipping(plugins=[PydanticAIPlugin()])
     try:
         yield env
     finally:

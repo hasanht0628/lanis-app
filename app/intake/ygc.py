@@ -2,14 +2,15 @@
 
 The layout (slices) comes from the client's `intake_config`, so each placing client can have its
 own format. Pure parsing + normalisation, no judgement: problems are recorded as findings by
-app/intake/checks.py. SSNs are kept in memory only (to be encrypted); they are never put into
-`as_parsed_data()` output, which is what gets stored as JSON.
+app/intake/checks.py. SSNs are kept in memory only: the stored per-line JSON (`RawLine.parsed`)
+never contains a plaintext SSN (the intake service adds an encrypted copy).
+`placement_from_records` rebuilds a Placement from those stored lines.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -235,8 +236,8 @@ def parse_ygc(text: str, layout: Layout, *, filename: str | None = None) -> Pars
                 "state": state,
                 "zip": consumer.zip,
                 "phone": consumer.phone,
-                "ssn_present": ssn is not None,  # the SSN itself is never stored in JSON
-                "dob_present": dob is not None,
+                "ssn_present": ssn is not None,  # plaintext SSN never goes into JSON
+                "dob": dob.isoformat() if dob else None,
             }
         else:
             note = NoteLine(
@@ -255,3 +256,57 @@ def parse_ygc(text: str, layout: Layout, *, filename: str | None = None) -> Pars
         if match:
             placement_date = parse_date(match.group(1))
     return ParsedFile(placements, lines, unparsed, placement_date)
+
+
+def placement_from_records(
+    case_id: str,
+    records: Iterable[tuple[int, str, str, Mapping[str, Any]]],
+    ssn_for: Callable[[Mapping[str, Any]], str | None],
+) -> Placement:
+    """Rebuild a Placement from stored (line, record_type, raw_case_id, parsed) rows.
+
+    `ssn_for(parsed)` returns the decrypted SSN for a consumer line (or None).
+    """
+    placement = Placement(case_id=case_id)
+    for line, record_type, raw_case_id, parsed in sorted(records, key=lambda r: r[0]):
+        placement.raw_case_ids.add(raw_case_id)
+        if record_type == "01":
+            placement.accounts.append(
+                AccountLine(
+                    line=line,
+                    product_code=parsed["product_code"],
+                    account_date=parse_date(parsed["account_date"]),
+                    account_date_raw=parsed["account_date"],
+                    debt_amount=parse_amount(parsed["debt_amount"]),
+                    debt_amount_raw=parsed["debt_amount"],
+                    plaintiff=parsed["plaintiff"],
+                    officer_code=parsed["officer_code"],
+                )
+            )
+        elif record_type == "02":
+            name = parsed["name"]
+            placement.consumers.append(
+                ConsumerLine(
+                    line=line,
+                    last_name=name["last"],
+                    first_name=name["first"],
+                    middle=name["middle"],
+                    suffix=name["suffix"],
+                    address=parsed["address"],
+                    city=parsed["city"],
+                    state=parsed["state"],
+                    zip=parsed["zip"],
+                    phone=parsed["phone"],
+                    ssn=ssn_for(parsed),
+                    dob=date.fromisoformat(parsed["dob"]) if parsed.get("dob") else None,
+                )
+            )
+        else:
+            placement.notes.append(
+                NoteLine(
+                    line=line,
+                    date=date.fromisoformat(parsed["note_date"]) if parsed["note_date"] else None,
+                    text=parsed["text"],
+                )
+            )
+    return placement

@@ -19,9 +19,9 @@ later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2
 | 2 - Database | The 35-table V1.2 schema, migrations, DB-level guard rails, synthetic seed data | `make psql` |
 | 3 - Case Assessment Agent | Claude reviews one case and returns a cited, structured assessment, saved on the case | `make assess case=SYN-00002` |
 | 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
-| 4 - next | Run intake and agents inside Temporal (crash-safe, automatic retries) | |
+| 4 - Durable execution | Intake and assessment run as Temporal workflows: crash-safe, automatic retries, live progress, API endpoints | `make worker` + `make intake ...` |
 
-Later: human approvals (5), Langfuse tracing (6), client/consumer memory layer, web UI, AWS.
+Next: human approvals (5), Langfuse tracing (6). Later: client/consumer memory layer, web UI, AWS.
 
 ## How it fits together
 
@@ -35,7 +35,8 @@ Later: human approvals (5), Langfuse tracing (6), client/consumer memory layer, 
 ```
 
 - **Postgres** is the system of record: cases, decisions, rule versions, every agent run.
-  **Temporal** owns execution state (waits, retries, timers); workflow payloads carry IDs only.
+  **Temporal** owns execution state: every Claude call and DB step is a Temporal activity, so a
+  crash resumes where it stopped and provider errors are retried automatically.
 - Postgres and Temporal run in Docker; the API, worker and scripts run natively via `uv`.
 - **AWS later:** Postgres → RDS, Claude → Bedrock, Temporal/API/worker on one server. Only
   environment variables change.
@@ -73,10 +74,17 @@ that call Claude: `make assess`, `make intake`, `make eval-intake`, `make test-l
 
 ### 4. Try it
 
+Start the worker in its own terminal first - intake and assessment run on it:
+
+```bash
+make worker                    # terminal 1 (keep running)
+```
+
 ```bash
 make assess case=SYN-00002     # Claude assesses a seeded case (~$0.05)
 make eval-intake               # intake scored against the 22 NPF test cases (~$0.50, 22/22)
 make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"   # all 159 (~$3.60)
+make intake client=NPF file=... assess=true   # + assess every case created (~$0.05 per case)
 make psql                      # look at the results (queries below)
 ```
 
@@ -113,6 +121,35 @@ Each case gets an `intake.decision` event with the reasons, the **rule version**
 **Test data** is in [docs/case file/](docs/case%20file/): the NPF placement file (synthetic), its
 layout, and 22 test cases with expected outcomes. Results: 22/22 offline and with real Claude,
 and all 137 other placements accepted with no false flags.
+
+## Durable execution (Temporal)
+
+`make intake` and `make assess` start **Temporal workflows** and need `make worker` running
+(watch them at http://localhost:8233). Add `--direct` to the scripts to run in-process instead.
+
+| Workflow | Id (business key) | What it does |
+|---|---|---|
+| `PlacementIntakeWorkflow` | `intake-<client>-<file sha256>` | Registers the file once, processes placements in pages (8 at a time) as child workflows, continue-as-new per page, completes the batch. The same file can't run twice. |
+| `PlacementWorkflow` | `<intake id>-<case id>` | Notes Extraction Agent → decide → persist; with `assess=true` also starts the assessment. |
+| `CaseAssessmentWorkflow` | `assess-<case uuid>` | Case Assessment Agent → saved on the case. One at a time per case. |
+
+- **Crash-safe:** stop the worker mid-file and start it again - it resumes; finished placements
+  are never redone (tested: one extraction run and one decision per placement).
+- **Retries:** every Claude call is a Temporal activity with up to 5 attempts (2s → 60s
+  backoff). Refusals / invalid output aren't retried - the placement is flagged
+  `extraction_failed`, never accepted.
+- **Agents** use PydanticAI's `TemporalDurability`; the model is resolved on the worker from
+  `LLM_*` settings. Never rename a deployed agent or workflow (names are in Temporal history);
+  change workflow code compatibly (`workflow.patch`) once real workflows are in flight.
+- **API** (local only until authentication exists - Phase 5), after `make api`:
+
+```bash
+curl -s -X POST localhost:8000/intake/batches -H 'content-type: application/json' \
+  -d '{"client_code": "NPF", "file_path": "docs/case file/NPF_PLACEMENT_20261102.ygc", "assess": false}'
+curl -s localhost:8000/intake/batches/<workflow_id>        # status, live progress, result
+curl -s -X POST localhost:8000/cases/<case uuid>/assessments
+curl -s localhost:8000/assessments/<workflow_id>
+```
 
 ## Firm rules
 
@@ -178,7 +215,7 @@ make reset-all          # wipe ALL local data and start fresh
 make test               # unit + workflow tests (no Docker, no API calls)
 make test-integration   # against running services; schema tests use throwaway lanis_scratch_* DBs
 make test-live          # REAL Claude calls - costs money
-make eval-intake        # 22-case intake scorecard with real Claude (~$0.50)
+make eval-intake        # 22-case durable intake scorecard with real Claude (~$0.50)
 make smoke | smoke-worker
 make lint / fmt
 make logs s=temporal
@@ -225,10 +262,12 @@ tests/               unit/, workflows/, integration/ (live_llm tests run only on
 
 - Synthetic data only until production controls are validated. Claude is called directly via
   the Anthropic API during development; production consumer data goes through Bedrock.
+- Temporal is self-hosted, so workflow history (which includes agent prompts and responses with
+  consumer details, never SSNs) stays inside our own infrastructure - see decision #31.
 - `.env` is git-ignored; all service ports bind to `127.0.0.1`.
 - Logs are redacted (SSNs, long account numbers, credentials) - log IDs, never consumer data.
   Prompts and model outputs are not logged.
-- Error messages reach Temporal history and API responses: never include consumer data in them.
+- Error messages reach API responses and logs: never include consumer data in them.
 - Production must connect the app as a **non-owner** DB role: a table owner can disable the
   append-only triggers. Locally one role does both.
 

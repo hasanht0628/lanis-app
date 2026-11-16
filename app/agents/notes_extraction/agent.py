@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
 
+from app.agents.durable import durable_capabilities
+from app.agents.models import LANIS_MODEL_ID
 from app.agents.notes_extraction.contracts import (
     ExtractionOutput,
     FactError,
@@ -29,10 +31,12 @@ class ExtractionDeps:
 
 
 notes_extraction_agent: Agent[ExtractionDeps, ExtractionOutput] = Agent(
+    LANIS_MODEL_ID,
     name=STABLE_NAME,
     output_type=NativeOutput(ExtractionOutput),
     deps_type=ExtractionDeps,
     retries=1,
+    capabilities=durable_capabilities(),
 )
 
 

@@ -1,37 +1,42 @@
-"""Placement intake service: one client file -> intake records, decisions, cases.
+"""Placement intake: idempotent steps shared by the direct path and the Temporal workflows.
 
-1. Parse the file with the client's layout; store every line as an `intake_records` row
-   (SSNs are never stored in JSON - only encrypted on the consumer).
-2. For each case, the Notes Extraction Agent turns the notes into cited facts (concurrently,
-   each run recorded in `agent_executions`, scoped to the case's intake record).
-3. Deterministic checks + firm rules (`policy_rules`) decide: ACCEPT / FLAG / HOLD / ROUTE / REJECT.
-4. Non-rejected placements become consumer + account + case, with case holds for restrictions and
-   an `intake.decision` case event holding the reasons, the rule versions and the facts.
-   Rejected placements create no case; their reasons stay on the intake records.
+  register_batch   -> parse the file ONCE with the client's layout; store the batch and every line
+                      (`intake_records`; SSNs only as ciphertext). Returns counts, not data.
+  list_placements  -> one page of case ids (offset/limit - never the whole list in one payload)
+  load_notes       -> the notes of one placement, from the stored lines
+  start_extraction -> record the extraction run (`agent_executions`, scoped to the intake record)
+  (agent run)      -> Notes Extraction Agent: in a workflow, each model call is a Temporal activity
+  decide_placement -> data checks + firm rules (as in force when the batch arrived) -> outcome;
+                      creates consumer/account/case/holds + `intake.decision` event
+  complete_batch   -> totals, status `completed`
+
+Every step is safe to repeat (Temporal activities run at least once): ids come from the caller
+(the workflow uses deterministic ids) and a decided placement is never decided again.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import time
 from collections import Counter
-from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import structlog
+from pydantic import BaseModel, Field
 from pydantic_ai.models import Model
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.errors import agent_error_code
 from app.agents.models import build_model, build_model_settings, describe_model
-from app.agents.notes_extraction.agent import (
-    STABLE_NAME as EXTRACTION_AGENT,
-)
+from app.agents.notes_extraction.agent import STABLE_NAME as EXTRACTION_AGENT
 from app.agents.notes_extraction.agent import (
     ExtractionDeps,
     build_notes_prompt,
@@ -56,8 +61,16 @@ from app.db.models import (
 from app.db.session import Database
 from app.intake.checks import Finding, check_placement
 from app.intake.decision import Decision, decide
-from app.intake.ygc import Layout, ParsedFile, Placement, parse_ygc
+from app.intake.ygc import Layout, NoteLine, Placement, parse_ygc, placement_from_records
 from app.rules.repository import load_rule_set
+from app.workflows.contracts.intake import (
+    BatchInfo,
+    BatchSummary,
+    CaseResult,
+    NoteRow,
+    PlacementNotes,
+    PreparedExtraction,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -68,40 +81,203 @@ RECORD_STATUS = {
     "ROUTE": "routed",
     "REJECT": "rejected",
 }
+OUTCOME_FOR_STATUS = {status: outcome for outcome, status in RECORD_STATUS.items()}
 CASE_STATUS = {"ACCEPT": "active", "FLAG": "intake_review", "HOLD": "paused", "ROUTE": "paused"}
 DECISION_EVENT = "intake.decision"
 
 
-@dataclass(frozen=True)
-class Extraction:
-    facts: NotesFacts | None
-    error_code: str | None
-    usage: dict[str, int]
-    execution_id: UUID | None
-
-
-@dataclass(frozen=True)
-class CaseResult:
-    external_case_id: str
-    outcome: str
-    reason_codes: list[str]
-    case_id: UUID | None
-
-
-@dataclass
-class IntakeReport:
+class IntakeReport(BaseModel):
     batch_id: UUID
     placement_date: date
-    results: list[CaseResult] = field(default_factory=list)
-    usage: dict[str, int] = field(default_factory=dict)
+    results: list[CaseResult] = Field(default_factory=list)
+    usage: dict[str, int] = Field(default_factory=dict)
 
     @property
     def outcome_counts(self) -> dict[str, int]:
         return dict(Counter(r.outcome for r in self.results))
 
 
-def _sha256(data: bytes) -> str:
+def file_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _cipher(pii_key: str | None) -> PiiCipher:
+    if not pii_key:
+        raise ConfigurationError("PII_ENCRYPTION_KEY is not set - needed to store SSNs")
+    return PiiCipher(pii_key)
+
+
+# ---------------------------------------------------------------- register / list / load
+
+
+async def register_batch(
+    db: Database, *, client_code: str, path: Path, batch_id: UUID, pii_key: str | None
+) -> BatchInfo:
+    """Parse and store the file once. Repeating with the same batch_id returns the stored batch."""
+    async with db.session() as session:
+        existing = await session.get(IntakeBatch, batch_id)
+        if existing is not None:
+            return await _batch_info(session, existing, client_code)
+        client = await session.scalar(
+            select(Client).where(Client.external_client_code == client_code)
+        )
+        if client is None:
+            raise NotFoundError(f"No client with code {client_code!r}")
+
+    data = await asyncio.to_thread(path.read_bytes)
+    layout = Layout.from_intake_config(client.intake_config)
+    parsed = parse_ygc(data.decode("utf-8"), layout, filename=path.name)
+    cipher = (
+        _cipher(pii_key)
+        if any(c.ssn for p in parsed.placements.values() for c in p.consumers)
+        else None
+    )
+    ssn_by_line = {c.line: c.ssn for p in parsed.placements.values() for c in p.consumers if c.ssn}
+    placement_date = parsed.placement_date or datetime.now(UTC).date()
+
+    async with db.session() as session:
+        session.add(
+            IntakeBatch(
+                id=batch_id,
+                client_id=client.id,
+                original_filename=path.name,
+                storage_key=f"local:{path}",
+                sha256=file_sha256(data),
+                layout_version=layout.mapping_version,
+                mapping_snapshot=client.intake_config,
+                mapping_sha256=file_sha256(
+                    json.dumps(client.intake_config, sort_keys=True).encode()
+                ),
+                status="processing",
+                totals={"placement_date": placement_date.isoformat()},
+            )
+        )
+        await session.flush()
+        rows = []
+        for line in parsed.lines:
+            data_json = dict(line.parsed)
+            if cipher is not None and line.number in ssn_by_line:
+                data_json["ssn_ciphertext"] = base64.b64encode(
+                    cipher.encrypt(ssn_by_line[line.number])  # type: ignore[arg-type]
+                ).decode()
+            rows.append(
+                IntakeRecord(
+                    batch_id=batch_id,
+                    line_number=line.number,
+                    record_type=line.record_type,
+                    external_case_id_raw=line.raw_case_id,
+                    normalized_external_case_id=line.case_id,
+                    parsed_data=data_json,
+                )
+            )
+        session.add_all(rows)
+        await session.commit()
+    log.info(
+        "intake.registered",
+        batch_id=str(batch_id),
+        client=client_code,
+        placements=len(parsed.placements),
+        lines=len(parsed.lines),
+        unparsed_lines=len(parsed.unparsed_lines),
+    )
+    return BatchInfo(
+        batch_id=batch_id,
+        client_code=client_code,
+        placement_count=len(parsed.placements),
+        placement_date=placement_date,
+        file_sha256=file_sha256(data),
+    )
+
+
+async def _batch_info(session: AsyncSession, batch: IntakeBatch, client_code: str) -> BatchInfo:
+    count = await session.scalar(
+        select(func.count(func.distinct(IntakeRecord.normalized_external_case_id))).where(
+            IntakeRecord.batch_id == batch.id
+        )
+    )
+    return BatchInfo(
+        batch_id=batch.id,
+        client_code=client_code,
+        placement_count=count or 0,
+        placement_date=date.fromisoformat(batch.totals["placement_date"]),
+        file_sha256=batch.sha256,
+    )
+
+
+async def list_placements(db: Database, batch_id: UUID, offset: int, limit: int) -> list[str]:
+    """Case ids of one page, in file order."""
+    async with db.session() as session:
+        rows = await session.execute(
+            select(IntakeRecord.normalized_external_case_id)
+            .where(IntakeRecord.batch_id == batch_id)
+            .group_by(IntakeRecord.normalized_external_case_id)
+            .order_by(func.min(IntakeRecord.line_number))
+            .offset(offset)
+            .limit(limit)
+        )
+    return [r[0] for r in rows.all()]
+
+
+async def _placement_records(
+    session: AsyncSession, batch_id: UUID, case_id: str
+) -> list[IntakeRecord]:
+    records = (
+        await session.scalars(
+            select(IntakeRecord)
+            .where(
+                IntakeRecord.batch_id == batch_id,
+                IntakeRecord.normalized_external_case_id == case_id,
+            )
+            .order_by(IntakeRecord.line_number)
+        )
+    ).all()
+    if not records:
+        raise NotFoundError(f"Placement {case_id} not in batch {batch_id}")
+    return list(records)
+
+
+def _anchor(records: list[IntakeRecord]) -> IntakeRecord:
+    """The record that represents the placement: its 01 line if present, else its first line."""
+    return next((r for r in records if r.record_type == "01"), records[0])
+
+
+def _decided_result(anchor: IntakeRecord, case_id: str) -> CaseResult | None:
+    if anchor.status not in OUTCOME_FOR_STATUS:
+        return None
+    return CaseResult(
+        external_case_id=case_id,
+        outcome=OUTCOME_FOR_STATUS[anchor.status],
+        reason_codes=[
+            f["code"] for f in anchor.validation_issues if f["code"] != "already_on_file"
+        ],
+        case_id=anchor.matched_case_id,
+    )
+
+
+async def load_notes(db: Database, batch_id: UUID, case_id: str) -> PlacementNotes:
+    async with db.session() as session:
+        records = await _placement_records(session, batch_id, case_id)
+    anchor = _anchor(records)
+    notes = [
+        NoteRow(
+            line=r.line_number,
+            date=date.fromisoformat(r.parsed_data["note_date"])
+            if r.parsed_data["note_date"]
+            else None,
+            text=r.parsed_data["text"],
+        )
+        for r in records
+        if r.record_type == "09"
+    ]
+    return PlacementNotes(
+        case_id=case_id,
+        anchor_record_id=anchor.id,
+        notes=notes,
+        decided=_decided_result(anchor, case_id),
+    )
+
+
+# ---------------------------------------------------------------- extraction
 
 
 async def _active_definition(db: Database, stable_name: str) -> AgentDefinition:
@@ -117,223 +293,158 @@ async def _active_definition(db: Database, stable_name: str) -> AgentDefinition:
     return definition
 
 
-async def run_intake(
+async def start_extraction(
+    db: Database, anchor_record_id: UUID, execution_id: UUID, *, llm: LlmSettings, durable: bool
+) -> PreparedExtraction:
+    definition = await _active_definition(db, EXTRACTION_AGENT)
+    async with db.session() as session:
+        await session.execute(
+            insert(AgentExecution)
+            .values(
+                id=execution_id,
+                intake_record_id=anchor_record_id,
+                agent_definition_id=definition.id,
+                status="running",
+                started_at=func.now(),
+            )
+            .on_conflict_do_nothing(index_elements=["id"])
+        )
+        await session.commit()
+    return PreparedExtraction(
+        execution_id=execution_id,
+        system_prompt=definition.system_prompt,
+        model=describe_model(llm),
+        model_settings=dict(build_model_settings(llm, durable=durable)),
+    )
+
+
+def notes_prompt(notes: list[NoteRow]) -> str:
+    return build_notes_prompt([NoteLine(n.line, n.date, n.text) for n in notes])
+
+
+def extraction_deps(notes: list[NoteRow]) -> ExtractionDeps:
+    return ExtractionDeps(note_lines=frozenset(n.line for n in notes))
+
+
+# ---------------------------------------------------------------- decide
+
+
+async def decide_placement(
     db: Database,
     *,
-    client_code: str,
-    path: Path,
+    batch_id: UUID,
+    case_id: str,
+    facts: NotesFacts | None,
+    error_code: str | None,
+    execution_id: UUID | None,
+    usage: dict[str, int],
     llm: LlmSettings,
     pii_key: str | None,
-    model: Model | None = None,
-    only_case_ids: set[str] | None = None,
-    concurrency: int = 4,
-) -> IntakeReport:
-    model = model or build_model(llm)
-    data = await asyncio.to_thread(path.read_bytes)
-
+) -> CaseResult:
+    """Decide one placement and persist the outcome. Repeating returns the stored decision."""
     async with db.session() as session:
-        client = await session.scalar(
-            select(Client).where(Client.external_client_code == client_code)
-        )
-        if client is None:
-            raise NotFoundError(f"No client with code {client_code!r}")
-        rules = await load_rule_set(session)
-    layout = Layout.from_intake_config(client.intake_config)
-    parsed = parse_ygc(data.decode("utf-8"), layout, filename=path.name)
-    if only_case_ids is not None:
-        parsed.placements = {k: v for k, v in parsed.placements.items() if k in only_case_ids}
-        parsed.lines = [line for line in parsed.lines if line.case_id in only_case_ids]
-    placement_date = parsed.placement_date or datetime.now(UTC).date()
+        batch = await session.get(IntakeBatch, batch_id)
+        if batch is None:
+            raise NotFoundError(f"Batch {batch_id} not found")
+        records = await _placement_records(session, batch_id, case_id)
+        anchor = _anchor(records)
+        if (done := _decided_result(anchor, case_id)) is not None:
+            return done
+        client = await session.get(Client, batch.client_id)
+        # Rules as they stood when the batch arrived: a mid-batch rule edit can't split a file.
+        rules = await load_rule_set(session, at=batch.received_at)
+        if execution_id is not None:
+            await session.execute(
+                update(AgentExecution)
+                .where(AgentExecution.id == execution_id)
+                .values(status="completed" if facts else "failed", finished_at=func.now())
+            )
+            await session.commit()
+    assert client is not None
+
+    layout = Layout.from_intake_config(batch.mapping_snapshot)  # the layout the file was read with
     cipher = PiiCipher(pii_key) if pii_key else None
-    if cipher is None and any(c.ssn for p in parsed.placements.values() for c in p.consumers):
-        raise ConfigurationError("PII_ENCRYPTION_KEY is not set - needed to store SSNs")
-    definition = await _active_definition(db, EXTRACTION_AGENT)
 
-    batch_id, record_ids = await _store_batch(db, client, path, data, layout, parsed)
-    report = IntakeReport(batch_id=batch_id, placement_date=placement_date)
-    bound = log.bind(batch_id=str(batch_id), client=client_code)
-    bound.info("intake.started", placements=len(parsed.placements), lines=len(parsed.lines))
+    def ssn_for(parsed: dict[str, Any]) -> str | None:
+        blob = parsed.get("ssn_ciphertext")
+        if not blob:
+            return None
+        if cipher is None:
+            raise ConfigurationError("PII_ENCRYPTION_KEY is not set - needed to read SSNs")
+        return cipher.decrypt(base64.b64decode(blob))
 
-    semaphore = asyncio.Semaphore(concurrency)
-
-    async def extract(placement: Placement) -> Extraction:
-        async with semaphore:
-            anchor = record_ids[_anchor_line(placement)]
-            return await _extract(db, placement, anchor, definition, model, llm)
-
-    extractions = await asyncio.gather(*(extract(p) for p in parsed.placements.values()))
-
-    existing = await _existing_case_numbers(db, client, parsed)
-    for placement, extraction in zip(parsed.placements.values(), extractions, strict=True):
-        findings = check_placement(placement, layout)
-        decision = decide(
-            placement,
-            findings,
-            extraction.facts,
-            rules,
-            placement_date=placement_date,
-            extraction_error=extraction.error_code,
-        )
-        case_number = f"{client.external_client_code}-{placement.case_id}"
-        case_id = await _persist(
-            db,
-            client=client,
-            layout=layout,
-            placement=placement,
-            decision=decision,
-            extraction=extraction,
-            record_ids=record_ids,
-            batch_id=batch_id,
-            case_number=case_number,
-            already_on_file=existing.get(case_number),
-            cipher=cipher,
-            llm=llm,
-        )
-        report.results.append(
-            CaseResult(placement.case_id, decision.outcome, decision.reason_codes, case_id)
-        )
-        for key, value in extraction.usage.items():
-            report.usage[key] = report.usage.get(key, 0) + value
-
+    placement = placement_from_records(
+        case_id,
+        [
+            (r.line_number, r.record_type, r.external_case_id_raw or "", r.parsed_data)
+            for r in records
+        ],
+        ssn_for,
+    )
+    decision = decide(
+        placement,
+        check_placement(placement, layout),
+        facts,
+        rules,
+        placement_date=date.fromisoformat(batch.totals["placement_date"]),
+        extraction_error=error_code,
+    )
+    case_number = f"{client.external_client_code}-{case_id}"
     async with db.session() as session:
+        already = await session.scalar(select(Case.id).where(Case.case_number == case_number))
+    result = await _persist(
+        db,
+        client=client,
+        layout=layout,
+        placement=placement,
+        decision=decision,
+        records=records,
+        batch_id=batch_id,
+        case_number=case_number,
+        already_on_file=already,
+        cipher=cipher,
+        extraction={
+            "execution_id": str(execution_id) if execution_id else None,
+            "error_code": error_code,
+            "model": describe_model(llm),
+            "usage": usage,
+        },
+        facts=facts,
+    )
+    result.usage = usage
+    log.info(
+        "intake.decided",
+        batch_id=str(batch_id),
+        placement=case_number,  # prefixed: a bare 9-digit case id looks like an SSN to redaction
+        outcome=decision.outcome,
+        reasons=decision.reason_codes,
+    )
+    return result
+
+
+async def complete_batch(db: Database, batch_id: UUID, usage: dict[str, int]) -> BatchSummary:
+    async with db.session() as session:
+        rows = await session.execute(
+            select(IntakeRecord.normalized_external_case_id, IntakeRecord.status)
+            .where(IntakeRecord.batch_id == batch_id)
+            .distinct()
+        )
+        statuses = rows.all()
+        outcomes = dict(Counter(OUTCOME_FOR_STATUS.get(s, "UNDECIDED") for _, s in statuses))
+        batch = await session.get(IntakeBatch, batch_id)
+        assert batch is not None
+        totals = {**batch.totals, "placements": len(statuses), "outcomes": outcomes, "usage": usage}
         await session.execute(
             update(IntakeBatch)
             .where(IntakeBatch.id == batch_id)
-            .values(
-                status="completed",
-                completed_at=func.now(),
-                totals={
-                    "placements": len(report.results),
-                    "lines": len(parsed.lines),
-                    "unparsed_lines": parsed.unparsed_lines,
-                    "outcomes": report.outcome_counts,
-                    "usage": report.usage,
-                },
-            )
+            .values(status="completed", completed_at=func.now(), totals=totals)
         )
         await session.commit()
-    bound.info("intake.completed", **report.outcome_counts, **report.usage)
-    return report
+    log.info("intake.completed", batch_id=str(batch_id), **outcomes)
+    return BatchSummary(batch_id=batch_id, placements=len(statuses), outcomes=outcomes, usage=usage)
 
 
-def _anchor_line(placement: Placement) -> int:
-    """The intake record that represents the whole placement (its 01 line if present)."""
-    if placement.account is not None:
-        return placement.account.line
-    if placement.consumer is not None:
-        return placement.consumer.line
-    return placement.notes[0].line
-
-
-async def _store_batch(
-    db: Database, client: Client, path: Path, data: bytes, layout: Layout, parsed: ParsedFile
-) -> tuple[UUID, dict[int, UUID]]:
-    batch_id = uuid4()
-    record_ids: dict[int, UUID] = {}
-    async with db.session() as session:
-        session.add(
-            IntakeBatch(
-                id=batch_id,
-                client_id=client.id,
-                original_filename=path.name,
-                storage_key=f"local:{path}",
-                sha256=_sha256(data),
-                layout_version=layout.mapping_version,
-                mapping_snapshot=client.intake_config,
-                mapping_sha256=_sha256(json.dumps(client.intake_config, sort_keys=True).encode()),
-                status="processing",
-            )
-        )
-        await session.flush()
-        records = []
-        for line in parsed.lines:
-            record_ids[line.number] = uuid4()
-            records.append(
-                IntakeRecord(
-                    id=record_ids[line.number],
-                    batch_id=batch_id,
-                    line_number=line.number,
-                    record_type=line.record_type,
-                    external_case_id_raw=line.raw_case_id,
-                    normalized_external_case_id=line.case_id,
-                    parsed_data=line.parsed,
-                )
-            )
-        session.add_all(records)
-        await session.commit()
-    return batch_id, record_ids
-
-
-async def _extract(
-    db: Database,
-    placement: Placement,
-    anchor_record_id: UUID,
-    definition: AgentDefinition,
-    model: Model,
-    llm: LlmSettings,
-) -> Extraction:
-    if not placement.notes:
-        return Extraction(None, "no_notes", {}, None)
-    async with db.session() as session:
-        execution = AgentExecution(
-            intake_record_id=anchor_record_id,
-            agent_definition_id=definition.id,
-            status="running",
-            started_at=func.now(),
-        )
-        session.add(execution)
-        await session.commit()
-    started = time.monotonic()
-    status, facts, error_code, usage = "completed", None, None, {}
-    try:
-        run = await notes_extraction_agent.run(
-            build_notes_prompt(placement.notes),
-            deps=ExtractionDeps(note_lines=frozenset(n.line for n in placement.notes)),
-            model=model,
-            instructions=definition.system_prompt,
-            model_settings=build_model_settings(llm),
-        )
-        facts = to_notes_facts(run.output)
-        usage = {
-            "input_tokens": run.usage.input_tokens,
-            "output_tokens": run.usage.output_tokens,
-            "requests": run.usage.requests,
-        }
-    except Exception as exc:
-        status = "failed"
-        error_code, _ = agent_error_code(exc)
-        log.warning(
-            "intake.extraction_failed",
-            case=placement.case_id,
-            error_code=error_code,
-            error_type=type(exc).__name__,
-        )
-    async with db.session() as session:
-        await session.execute(
-            update(AgentExecution)
-            .where(AgentExecution.id == execution.id)
-            .values(status=status, finished_at=func.now())
-        )
-        await session.commit()
-    log.info(
-        "intake.extracted",
-        case=placement.case_id,
-        status=status,
-        duration_ms=round((time.monotonic() - started) * 1000),
-        **usage,
-    )
-    return Extraction(facts, error_code, usage, execution.id)
-
-
-async def _existing_case_numbers(
-    db: Database, client: Client, parsed: ParsedFile
-) -> dict[str, UUID]:
-    numbers = [f"{client.external_client_code}-{cid}" for cid in parsed.placements]
-    async with db.session() as session:
-        rows = await session.execute(
-            select(Case.case_number, Case.id).where(Case.case_number.in_(numbers))
-        )
-    return {number: case_id for number, case_id in rows.all()}
+# ---------------------------------------------------------------- persistence
 
 
 def _finding_json(f: Finding) -> dict[str, Any]:
@@ -354,17 +465,18 @@ async def _persist(
     layout: Layout,
     placement: Placement,
     decision: Decision,
-    extraction: Extraction,
-    record_ids: dict[int, UUID],
+    records: list[IntakeRecord],
     batch_id: UUID,
     case_number: str,
     already_on_file: UUID | None,
     cipher: PiiCipher | None,
-    llm: LlmSettings,
-) -> UUID | None:
+    extraction: dict[str, Any],
+    facts: NotesFacts | None,
+) -> CaseResult:
     outcome = decision.outcome
     findings = [_finding_json(f) for f in decision.findings]
     case_id: UUID | None = None
+    created = False
 
     async with db.session() as session:
         if already_on_file is not None:
@@ -384,6 +496,7 @@ async def _persist(
             case_id = await _create_case(
                 session, client, layout, placement, decision, case_number, cipher
             )
+            created = True
             session.add(
                 CaseEvent(
                     case_id=case_id,
@@ -395,32 +508,21 @@ async def _persist(
                         "outcome": outcome,
                         "findings": findings,
                         "notes": list(decision.notes),
-                        "facts": extraction.facts.model_dump(mode="json")
-                        if extraction.facts
-                        else None,
-                        "extraction": {
-                            "execution_id": str(extraction.execution_id)
-                            if extraction.execution_id
-                            else None,
-                            "error_code": extraction.error_code,
-                            "model": describe_model(llm),
-                            "usage": extraction.usage,
-                        },
+                        "facts": facts.model_dump(mode="json") if facts else None,
+                        "extraction": extraction,
                     },
                 )
             )
 
-        anchor = _anchor_line(placement)
-        all_lines = [
-            *(a.line for a in placement.accounts),
-            *(c.line for c in placement.consumers),
-            *(n.line for n in placement.notes),
-        ]
-        for line in all_lines:
-            issues = findings if line == anchor else [f for f in findings if line in f["lines"]]
+        anchor = _anchor(records)
+        for record in records:
+            if record.id == anchor.id:
+                issues = findings
+            else:
+                issues = [f for f in findings if record.line_number in f["lines"]]
             await session.execute(
                 update(IntakeRecord)
-                .where(IntakeRecord.id == record_ids[line])
+                .where(IntakeRecord.id == record.id)
                 .values(
                     status=RECORD_STATUS[outcome],
                     validation_issues=issues,
@@ -428,11 +530,17 @@ async def _persist(
                 )
             )
         await session.commit()
-    return case_id
+    return CaseResult(
+        external_case_id=placement.case_id,
+        outcome=outcome,
+        reason_codes=decision.reason_codes,
+        case_id=case_id,
+        case_created=created,
+    )
 
 
 async def _create_case(
-    session: Any,
+    session: AsyncSession,
     client: Client,
     layout: Layout,
     placement: Placement,
@@ -501,3 +609,85 @@ async def _create_case(
             )
         )
     return case.id
+
+
+# ---------------------------------------------------------------- direct (non-durable) path
+
+
+async def run_intake(
+    db: Database,
+    *,
+    client_code: str,
+    path: Path,
+    llm: LlmSettings,
+    pii_key: str | None,
+    model: Model | None = None,
+    only_case_ids: set[str] | None = None,
+    concurrency: int = 4,
+) -> IntakeReport:
+    """Run the whole intake in-process (no Temporal) - same steps as the workflows."""
+    model = model or build_model(llm)
+    info = await register_batch(
+        db, client_code=client_code, path=path, batch_id=uuid4(), pii_key=pii_key
+    )
+    case_ids = await list_placements(db, info.batch_id, 0, info.placement_count)
+    if only_case_ids is not None:
+        case_ids = [c for c in case_ids if c in only_case_ids]
+    semaphore = asyncio.Semaphore(concurrency)
+    usage_total: Counter[str] = Counter()
+
+    async def one(case_id: str) -> CaseResult:
+        async with semaphore:
+            notes = await load_notes(db, info.batch_id, case_id)
+            if notes.decided is not None:
+                return notes.decided
+            facts, error_code, execution_id, usage = None, "no_notes", None, {}
+            if notes.notes:
+                prepared = await start_extraction(
+                    db, notes.anchor_record_id, uuid4(), llm=llm, durable=False
+                )
+                execution_id, started = prepared.execution_id, time.monotonic()
+                try:
+                    run = await notes_extraction_agent.run(
+                        notes_prompt(notes.notes),
+                        deps=extraction_deps(notes.notes),
+                        model=model,
+                        instructions=prepared.system_prompt,
+                        model_settings=prepared.model_settings,  # type: ignore[arg-type]
+                    )
+                    facts, error_code = to_notes_facts(run.output), None
+                    usage = {
+                        "input_tokens": run.usage.input_tokens,
+                        "output_tokens": run.usage.output_tokens,
+                        "requests": run.usage.requests,
+                    }
+                    usage_total.update(usage)
+                except Exception as exc:
+                    error_code, _ = agent_error_code(exc)
+                    log.warning(
+                        "intake.extraction_failed",
+                        placement=f"{client_code}-{case_id}",
+                        error_code=error_code,
+                        error_type=type(exc).__name__,
+                        duration_ms=round((time.monotonic() - started) * 1000),
+                    )
+            return await decide_placement(
+                db,
+                batch_id=info.batch_id,
+                case_id=case_id,
+                facts=facts,
+                error_code=error_code,
+                execution_id=execution_id,
+                usage=usage,
+                llm=llm,
+                pii_key=pii_key,
+            )
+
+    results = await asyncio.gather(*(one(c) for c in case_ids))
+    await complete_batch(db, info.batch_id, dict(usage_total))
+    return IntakeReport(
+        batch_id=info.batch_id,
+        placement_date=info.placement_date,
+        results=list(results),
+        usage=dict(usage_total),
+    )

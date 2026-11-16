@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.core.errors import (
+    ConflictError,
     NotFoundError,
     PermanentBusinessError,
     PermissionDeniedError,
@@ -30,6 +31,10 @@ def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
 
 async def _not_found(_request: Request, exc: Exception) -> JSONResponse:
     return _error_response(404, "not_found", str(exc))
+
+
+async def _conflict(_request: Request, exc: Exception) -> JSONResponse:
+    return _error_response(409, "conflict", str(exc))
 
 
 async def _permission_denied(_request: Request, exc: Exception) -> JSONResponse:
@@ -54,6 +59,7 @@ def register_error_handlers(app: FastAPI) -> None:
     # Starlette picks the most specific handler by the exception's MRO, not registration order.
     app.add_exception_handler(NotFoundError, _not_found)
     app.add_exception_handler(PermissionDeniedError, _permission_denied)
+    app.add_exception_handler(ConflictError, _conflict)
     app.add_exception_handler(PermanentBusinessError, _business_error)
     app.add_exception_handler(TransientError, _transient_error)
     app.add_exception_handler(Exception, _unexpected_error)

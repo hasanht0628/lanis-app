@@ -11,27 +11,42 @@ from __future__ import annotations
 
 import asyncio
 import signal
+from collections.abc import Callable, Sequence
 from datetime import timedelta
+from typing import Any
 
 import structlog
 from temporalio.client import Client
 from temporalio.worker import Worker
 
+from app.agents.models import warm_up
 from app.core.config import get_settings
+from app.core.errors import ConfigurationError
+from app.db.session import Database
 from app.observability.logging import configure_logging
 from app.orchestration.client import connect_temporal
 from app.orchestration.interceptors import ErrorClassificationInterceptor
-from app.orchestration.registry import ACTIVITIES, WORKFLOWS
+from app.orchestration.registry import ACTIVITIES, WORKFLOWS, bound_activities
 
 log = structlog.get_logger(__name__)
 
 
-def build_worker(client: Client, *, task_queue: str) -> Worker:
+def build_worker(
+    client: Client,
+    *,
+    task_queue: str,
+    activities: Sequence[Callable[..., Any]] = (),
+) -> Worker:
+    """`activities`: extra (DB-bound) activities, e.g. `bound_activities(db, settings)`.
+
+    Durable agents' model activities are registered automatically by PydanticAIPlugin (from the
+    `__pydantic_ai_agents__` of each workflow).
+    """
     return Worker(
         client,
         task_queue=task_queue,
         workflows=WORKFLOWS,
-        activities=ACTIVITIES,
+        activities=[*ACTIVITIES, *activities],
         interceptors=[ErrorClassificationInterceptor()],
         # On shutdown, give running activities this long to finish before cancelling them.
         graceful_shutdown_timeout=timedelta(seconds=30),
@@ -60,7 +75,18 @@ async def run_worker() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
 
-    worker = build_worker(client, task_queue=settings.temporal.task_queue)
+    # Build the LLM client once now: durable model resolution must not do I/O (PydanticAI docs).
+    try:
+        warm_up(settings.llm)
+    except ConfigurationError as exc:
+        log.warning("worker.llm_not_configured", detail=str(exc), hint="Agent workflows will fail.")
+
+    db = Database(settings.database)
+    worker = build_worker(
+        client,
+        task_queue=settings.temporal.task_queue,
+        activities=bound_activities(db, settings),
+    )
     async with worker:
         log.info(
             "worker.started",
@@ -70,6 +96,7 @@ async def run_worker() -> None:
         )
         await stop.wait()
         log.info("worker.stopping")
+    await db.dispose()
     log.info("worker.stopped")
 
 

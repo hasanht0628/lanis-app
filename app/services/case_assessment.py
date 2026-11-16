@@ -1,27 +1,26 @@
-"""Runs the Case Assessment Agent for one case and records the outcome.
+"""Case Assessment: idempotent steps shared by the direct path and the Temporal workflow.
 
-1. Load the active `case_assessment` agent definition and the case context (read-only).
-2. Record an `agent_executions` row (`running`) and commit - the run is visible even if it crashes.
-3. Call the model OUTSIDE any database transaction (no connection held during the LLM call).
-4. Success: one transaction writes a `case_assessment.completed` case event (assessment + agent
-   version + model + usage, always flagged for attorney review) and marks the run `completed`.
-   Failure: one transaction marks the run `failed` and writes a `case_assessment.failed` event
-   carrying only an error code (agent_executions has no error column in V1.2).
+  prepare_assessment  -> load agent definition + case context, record the run (`agent_executions`)
+  (agent run)         -> in a workflow: durable, each model call is a Temporal activity
+  record_success      -> `case_assessment.completed` event + run `completed`   (one transaction)
+  record_failure      -> `case_assessment.failed` event (error code only) + run `failed`
 
-Logs carry IDs, timings and token counts only - never prompts or model output (they hold PII).
-Errors are classified for retries: provider outages are TransientError, everything else permanent.
+Every step is safe to repeat (Temporal activities run at least once): the run id is chosen by the
+caller (the workflow uses a deterministic id), and success/failure are written once per run.
+Logs carry IDs, timings and token counts only - never prompts or model output.
 """
 
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
+from pydantic import BaseModel
 from pydantic_ai.models import Model
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from app.agents.case_assessment.agent import (
     STABLE_NAME,
@@ -37,6 +36,7 @@ from app.core.config import LlmSettings
 from app.core.errors import ConfigurationError, PermanentBusinessError, TransientError
 from app.db.models import AgentDefinition, AgentExecution, CaseEvent
 from app.db.session import Database
+from app.workflows.contracts.assessment import PreparedAssessment
 
 log = structlog.get_logger(__name__)
 
@@ -61,8 +61,7 @@ class AssessmentUnavailableError(TransientError):
         self.error_code = error_code
 
 
-@dataclass(frozen=True)
-class AssessmentResult:
+class AssessmentResult(BaseModel):
     execution_id: UUID
     case_event_id: UUID
     assessment: CaseAssessment
@@ -89,6 +88,149 @@ async def _active_definition(db: Database) -> AgentDefinition:
     return definition
 
 
+# ---------------------------------------------------------------- steps
+
+
+async def prepare_assessment(
+    db: Database, case_id: UUID, execution_id: UUID, *, llm: LlmSettings, durable: bool
+) -> PreparedAssessment:
+    definition = await _active_definition(db)
+    async with db.session() as session:
+        context = await load_case_context(session, case_id)
+        await session.execute(
+            insert(AgentExecution)
+            .values(
+                id=execution_id,
+                case_id=case_id,
+                agent_definition_id=definition.id,
+                status="running",
+                started_at=func.now(),
+            )
+            .on_conflict_do_nothing(index_elements=["id"])
+        )
+        completed = await session.scalar(
+            select(CaseEvent.id).where(
+                CaseEvent.correlation_id == execution_id, CaseEvent.event_type == COMPLETED_EVENT
+            )
+        )
+        await session.commit()
+    log.info(
+        "case_assessment.prepared",
+        case_id=str(case_id),
+        execution_id=str(execution_id),
+        agent_version=definition.version,
+    )
+    return PreparedAssessment(
+        execution_id=execution_id,
+        case_id=case_id,
+        definition_id=definition.id,
+        stable_name=definition.stable_name,
+        version=definition.version,
+        system_prompt=definition.system_prompt,
+        context=context,
+        model=describe_model(llm),
+        model_settings=dict(build_model_settings(llm, durable=durable)),
+        completed_event_id=completed,
+    )
+
+
+async def record_success(
+    db: Database, prepared: PreparedAssessment, assessment: CaseAssessment, usage: dict[str, int]
+) -> UUID:
+    async with db.session() as session:
+        existing = await session.scalar(
+            select(CaseEvent.id).where(
+                CaseEvent.correlation_id == prepared.execution_id,
+                CaseEvent.event_type == COMPLETED_EVENT,
+            )
+        )
+        if existing is not None:
+            return existing
+        event = CaseEvent(
+            case_id=prepared.case_id,
+            event_type=COMPLETED_EVENT,
+            event_schema_version=EVENT_SCHEMA_VERSION,
+            actor_type="agent",
+            actor_id=prepared.execution_id,
+            correlation_id=prepared.execution_id,
+            source_reference=f"agent_executions:{prepared.execution_id}",
+            payload={
+                "assessment": assessment.model_dump(mode="json"),
+                # Set by code, not by the model: every AI assessment needs attorney review.
+                "requires_attorney_review": True,
+                "agent": {
+                    "stable_name": prepared.stable_name,
+                    "version": prepared.version,
+                    "definition_id": str(prepared.definition_id),
+                },
+                "model": prepared.model,
+                "usage": usage,
+            },
+        )
+        session.add(event)
+        await session.execute(
+            update(AgentExecution)
+            .where(AgentExecution.id == prepared.execution_id)
+            .values(status="completed", finished_at=func.now())
+        )
+        await session.commit()
+    log.info(
+        "case_assessment.completed",
+        case_id=str(prepared.case_id),
+        execution_id=str(prepared.execution_id),
+        case_event_id=str(event.id),
+        confidence=assessment.confidence,
+        **usage,
+    )
+    return event.id
+
+
+async def record_failure(db: Database, prepared: PreparedAssessment, error_code: str) -> None:
+    async with db.session() as session:
+        existing = await session.scalar(
+            select(CaseEvent.id).where(
+                CaseEvent.correlation_id == prepared.execution_id,
+                CaseEvent.event_type.in_([FAILED_EVENT, COMPLETED_EVENT]),
+            )
+        )
+        if existing is None:
+            session.add(
+                CaseEvent(
+                    case_id=prepared.case_id,
+                    event_type=FAILED_EVENT,
+                    event_schema_version=EVENT_SCHEMA_VERSION,
+                    actor_type="agent",
+                    actor_id=prepared.execution_id,
+                    correlation_id=prepared.execution_id,
+                    source_reference=f"agent_executions:{prepared.execution_id}",
+                    payload={"error_code": error_code},
+                )
+            )
+            await session.execute(
+                update(AgentExecution)
+                .where(AgentExecution.id == prepared.execution_id)
+                .values(status="failed", finished_at=func.now())
+            )
+            await session.commit()
+    log.warning(
+        "case_assessment.failed",
+        case_id=str(prepared.case_id),
+        execution_id=str(prepared.execution_id),
+        error_code=error_code,
+    )
+
+
+def usage_of(run: Any) -> dict[str, int]:
+    return {
+        "input_tokens": run.usage.input_tokens,
+        "output_tokens": run.usage.output_tokens,
+        "requests": run.usage.requests,
+    }
+
+
+# ---------------------------------------------------------------- direct (non-durable) path
+
+
 async def assess_case(
     db: Database,
     case_id: UUID,
@@ -96,115 +238,33 @@ async def assess_case(
     llm: LlmSettings,
     model: Model | None = None,
 ) -> AssessmentResult:
-    """Assess one case. `model` overrides the configured LLM (tests use PydanticAI's fakes)."""
+    """Assess one case in-process (no Temporal). `model` overrides the configured LLM (tests)."""
     model = model or build_model(llm)  # fails fast on missing config, before any DB writes
-    model_info = describe_model(llm)
-    definition = await _active_definition(db)
-
-    async with db.session() as session:
-        context = await load_case_context(session, case_id)
-        execution = AgentExecution(
-            case_id=case_id,
-            agent_definition_id=definition.id,
-            status="running",
-            started_at=func.now(),
-        )
-        session.add(execution)
-        await session.commit()
-    execution_id = execution.id
-    bound_log = log.bind(case_id=str(case_id), execution_id=str(execution_id))
-    bound_log.info("case_assessment.started", agent_version=definition.version, **model_info)
-
+    prepared = await prepare_assessment(db, case_id, uuid4(), llm=llm, durable=False)
     started = time.monotonic()
     try:
         run = await case_assessment_agent.run(
-            build_user_prompt(context),
-            deps=AssessmentDeps(context=context),
+            build_user_prompt(prepared.context),
+            deps=AssessmentDeps(context=prepared.context),
             model=model,
-            instructions=definition.system_prompt,
-            model_settings=build_model_settings(llm),
+            instructions=prepared.system_prompt,
+            model_settings=prepared.model_settings,  # type: ignore[arg-type]
         )
     except Exception as exc:
         error = _classify(exc)
-        error_code = getattr(error, "error_code", "internal_error")
-        await _record_failure(db, case_id, execution_id, error_code)
-        bound_log.warning(
-            "case_assessment.failed",
-            error_code=error_code,
+        await record_failure(db, prepared, getattr(error, "error_code", "internal_error"))
+        log.warning(
+            "case_assessment.error",
             error_type=type(exc).__name__,
             duration_ms=round((time.monotonic() - started) * 1000),
         )
         raise error from None
-
-    usage = {
-        "input_tokens": run.usage.input_tokens,
-        "output_tokens": run.usage.output_tokens,
-        "requests": run.usage.requests,
-    }
-    assessment = run.output
-    async with db.session() as session:
-        event = CaseEvent(
-            case_id=case_id,
-            event_type=COMPLETED_EVENT,
-            event_schema_version=EVENT_SCHEMA_VERSION,
-            actor_type="agent",
-            actor_id=execution_id,
-            correlation_id=execution_id,
-            source_reference=f"agent_executions:{execution_id}",
-            payload={
-                "assessment": assessment.model_dump(mode="json"),
-                # Set by code, not by the model: every AI assessment needs attorney review.
-                "requires_attorney_review": True,
-                "agent": {
-                    "stable_name": definition.stable_name,
-                    "version": definition.version,
-                    "definition_id": str(definition.id),
-                },
-                "model": model_info,
-                "usage": usage,
-            },
-        )
-        session.add(event)
-        await session.execute(
-            update(AgentExecution)
-            .where(AgentExecution.id == execution_id)
-            .values(status="completed", finished_at=func.now())
-        )
-        await session.commit()
-
-    bound_log.info(
-        "case_assessment.completed",
-        case_event_id=str(event.id),
-        duration_ms=round((time.monotonic() - started) * 1000),
-        confidence=assessment.confidence,
-        **usage,
-    )
+    usage = usage_of(run)
+    event_id = await record_success(db, prepared, run.output, usage)
     return AssessmentResult(
-        execution_id=execution_id,
-        case_event_id=event.id,
-        assessment=assessment,
-        model=model_info,
+        execution_id=prepared.execution_id,
+        case_event_id=event_id,
+        assessment=run.output,
+        model=prepared.model,
         usage=usage,
     )
-
-
-async def _record_failure(db: Database, case_id: UUID, execution_id: UUID, error_code: str) -> None:
-    async with db.session() as session:
-        await session.execute(
-            update(AgentExecution)
-            .where(AgentExecution.id == execution_id)
-            .values(status="failed", finished_at=func.now())
-        )
-        session.add(
-            CaseEvent(
-                case_id=case_id,
-                event_type=FAILED_EVENT,
-                event_schema_version=EVENT_SCHEMA_VERSION,
-                actor_type="agent",
-                actor_id=execution_id,
-                correlation_id=execution_id,
-                source_reference=f"agent_executions:{execution_id}",
-                payload={"error_code": error_code},
-            )
-        )
-        await session.commit()

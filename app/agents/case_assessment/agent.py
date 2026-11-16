@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
 
 from app.agents.case_assessment.contracts import CaseAssessment, CaseContext
+from app.agents.durable import durable_capabilities
+from app.agents.models import LANIS_MODEL_ID
 
 STABLE_NAME = "case_assessment"
 OUTPUT_RETRIES = 1
@@ -25,10 +27,12 @@ class AssessmentDeps:
 
 
 case_assessment_agent: Agent[AssessmentDeps, CaseAssessment] = Agent(
+    LANIS_MODEL_ID,
     name=STABLE_NAME,
     output_type=NativeOutput(CaseAssessment),
     deps_type=AssessmentDeps,
     retries=OUTPUT_RETRIES,
+    capabilities=durable_capabilities(),
 )
 
 

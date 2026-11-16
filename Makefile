@@ -27,14 +27,14 @@ api: ## Run FastAPI with hot reload on :8000
 worker: ## Run the Temporal worker
 	uv run python -m app.orchestration.worker
 
-intake: ## Intake a placement file (calls Claude per case), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
-	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [cases=id1,id2]' && exit 2)
-	uv run python scripts/intake.py --client "$(client)" --file "$(file)" --cases "$(cases)"
+intake: ## Durable intake via Temporal (needs `make worker`; calls Claude per case; assess=true also assesses), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
+	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [assess=true]' && exit 2)
+	uv run python scripts/intake.py --client "$(client)" --file "$(file)" $(if $(filter true,$(assess)),--assess,)
 
 eval-intake: ## Score intake against the 22 NPF test cases - REAL Claude calls (~$1)
 	uv run pytest -m live_llm tests/integration/test_live_intake_eval.py -s
 
-assess: ## Assess a case with the Case Assessment Agent (calls Claude), e.g. `make assess case=SYN-00002`
+assess: ## Durable case assessment via Temporal (needs `make worker`; calls Claude), e.g. `make assess case=SYN-00002`
 	@test -n "$(case)" || (echo "usage: make assess case=SYN-00002" && exit 2)
 	uv run python scripts/assess_case.py $(case)
 
