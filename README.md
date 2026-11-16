@@ -7,6 +7,11 @@ collections lifecycle, with AI agents preparing work for attorney review.
 **Stack:** Python 3.13 · FastAPI · PydanticAI agents · Claude (Anthropic API now, Amazon Bedrock
 later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2 + Alembic · uv.
 
+> **Docs:** how a placement file and a case run through the collections lifecycle (with diagrams):
+> [docs/collections_lifecycle.md](docs/collections_lifecycle.md) · codebase knowledge for agents
+> and new developers: [memory.md](memory.md) · schema decisions:
+> [docs/schema_decisions_v1_2.md](docs/schema_decisions_v1_2.md).
+
 > **Golden rule:** AI agents only *read and extract*. Every legal / compliance outcome is decided
 > by deterministic code applying versioned firm rules, and every AI output needs attorney review.
 > Development uses **synthetic data only**.

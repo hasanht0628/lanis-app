@@ -1,0 +1,419 @@
+# How a placement file becomes cases, and how a case runs through the collections lifecycle
+
+This guide follows one YGC placement file from the moment it arrives, through intake, into each
+case's lifecycle (stages 01-05 of the firm's collections map), to where a case stops today. Every
+step says **what happens**, **where it is defined** (data you edit) and **where it is coded**.
+
+> Built today: intake + lifecycle stages 01-04, the pre-suit wait (05), litigious review, SCRA
+> refresh and the attorney closing review. Vendors are **fakes**, the notice text is a
+> **placeholder**, and stages 05 (collection activity) to 11 are not built yet.
+
+---
+
+## 1. The big picture
+
+```mermaid
+flowchart LR
+    F[/"YGC placement file<br/>(client: NPF)"/] --> I["Intake<br/>PlacementIntakeWorkflow"]
+    I -->|per placement| P["PlacementWorkflow<br/>notes agent + firm rules"]
+    P -->|REJECT| R[("No case<br/>reasons on intake_records")]
+    P -->|ACCEPT / FLAG / HOLD / ROUTE| C[("Case + consumer + account<br/>(+ holds)")]
+    C -->|lifecycle=true| L["CaseLifecycleWorkflow<br/>lifecycle-&lt;case id&gt;"]
+    L --> S1["01 Intake result"] --> S2["02 Scrubs"] --> S3["03 Attorney pre-demand"] --> S4["04 Validation notice"] --> S5["05 Pre-suit wait"]
+    S5 --> E1(["Ready for suit review"])
+    S2 & S3 -.->|bankruptcy, rejection...| CR["Closing review (attorney)"] --> E2(["Closed, returned to client"])
+```
+
+Two kinds of durable workflows run on Temporal: **intake** (one per file, short-lived) and the
+**case lifecycle** (one per case, lives for weeks or months). PostgreSQL is the system of record;
+Temporal holds the execution state (where each workflow is, what it waits for).
+
+| Concept | Defined in (edit this) | Loaded with | Coded in |
+|---|---|---|---|
+| Client file layout | `clients.intake_config` (seed: [scripts/seed.py](../scripts/seed.py)) | `make seed` | [app/intake/ygc.py](../app/intake/ygc.py) |
+| Firm rules (intake + lifecycle) | [rules/baseline_rules.yaml](../rules/baseline_rules.yaml) | `make load-rules` | [app/rules/repository.py](../app/rules/repository.py) |
+| Agent prompts | [agents/definitions.yaml](../agents/definitions.yaml) | `make load-agents` | [app/agents/](../app/agents/) |
+| The lifecycle (stages, steps, holds, events) | [workflow_definitions/collections_lifecycle.yaml](../workflow_definitions/collections_lifecycle.yaml) | `make load-workflows` | [app/workflows/case_lifecycle.py](../app/workflows/case_lifecycle.py) |
+| Letter templates | [templates/](../templates/) | (read at run time) | [app/services/lifecycle_steps.py](../app/services/lifecycle_steps.py) |
+
+Every YAML change becomes a **new version** in the database; the previous version is retired,
+never overwritten. A running case keeps the workflow definition version it started on.
+
+---
+
+## 2. What happens to the file (intake)
+
+Start it with:
+
+```bash
+make worker                                                   # terminal 1
+make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc" lifecycle=true
+```
+
+`lifecycle=true` starts a lifecycle for every case created; without it intake stops at "case
+created".
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CLI as make intake
+    participant IW as PlacementIntakeWorkflow<br/>(intake-NPF-&lt;sha16&gt;)
+    participant PW as PlacementWorkflow<br/>(one per placement, 8 in parallel)
+    participant AG as Notes Extraction Agent<br/>(Claude)
+    participant DB as PostgreSQL
+    participant LW as CaseLifecycleWorkflow
+
+    CLI->>IW: start (same file twice = refused)
+    IW->>DB: register_batch: parse with client layout,<br/>intake_records per line, SSN encrypted
+    loop pages of 100 placements (continue-as-new per page)
+        IW->>PW: child workflow per placement
+        PW->>DB: load_notes (09 records)
+        PW->>AG: notes -> cited facts (bankruptcy, dispute, SOL dates...)
+        AG-->>PW: facts (or failure -> FLAG extraction_failed)
+        PW->>DB: decide_placement: data checks + firm rules<br/>-> outcome, case + holds + intake.decision event
+        PW-)LW: lifecycle=true and case created:<br/>start detached child
+    end
+    IW->>DB: complete_batch (totals)
+```
+
+### 2.1 Register the batch: no AI
+* The file is read with the **client's fixed-width layout** (`clients.intake_config`): record
+  `01` = account, `02` = consumer, `09` = notes. Lines group into placements by case id.
+* Each line becomes an `intake_records` row. The SSN is stored **only as ciphertext**
+  (AES-256-GCM, `PII_ENCRYPTION_KEY`).
+* Workflow id `intake-<client>-<sha256[:16]>` = business key: the same file cannot be ingested twice.
+* Coded: `register_batch` in [app/services/intake.py](../app/services/intake.py).
+
+### 2.2 Per placement: extract → check → decide
+1. **Notes Extraction Agent** ([app/agents/notes_extraction/](../app/agents/notes_extraction/))
+   reads only that placement's notes and returns facts, each citing the note line it came from.
+   It decides nothing. If it fails after Temporal's retries, the placement is **FLAGged**
+   (`extraction_failed`), never accepted.
+2. **Data checks** ([app/intake/checks.py](../app/intake/checks.py)): missing records, identity data,
+   amounts, dates, PO box, ZIP vs state, product code, duplicates...
+3. **Firm rules decide** ([app/intake/decision.py](../app/intake/decision.py)), precedence
+   **REJECT > ROUTE > HOLD > FLAG > ACCEPT**:
+
+```mermaid
+flowchart TD
+    A["Facts + data checks + firm rules"] --> Q{Worst finding}
+    Q -->|REJECT<br/>time-barred, bankruptcy,<br/>below minimum, outside footprint| R["No case<br/>intake_records.status = rejected"]
+    Q -->|ROUTE<br/>deceased| RT["Case status: paused<br/>+ hold: deceased"]
+    Q -->|HOLD<br/>SCRA, open dispute, no media| H["Case status: paused<br/>+ hold: active_duty / dispute / media_missing"]
+    Q -->|FLAG<br/>data issues, cease-communication, counsel| FL["Case status: intake_review<br/>(+ hold: cease_and_desist / represented_by_attorney)"]
+    Q -->|ACCEPT| AC["Case status: active"]
+```
+
+4. **Persist** (one transaction): consumer + account + case, the holds the rules name, and an
+   `intake.decision` case event with every finding, the rule versions used and the extracted facts.
+   * An intake rule names a **hold type** (`hold: deceased`); what that hold blocks comes from the
+     workflow definition (one set of hold types for intake and lifecycle).
+
+The client's 22 test cases ([docs/case file/NPF_test_cases (1).csv](case%20file/)) define the
+expected outcome per scenario; they are checked by tests (offline and with real Claude).
+
+---
+
+## 3. How a case runs through the lifecycle
+
+### 3.1 The engine in one picture
+
+`CaseLifecycleWorkflow` is a **generic interpreter**: it knows step *kinds*, not stages. The
+stages live in the YAML. For every step it does the same thing:
+
+```mermaid
+flowchart TD
+    B["begin_step<br/>agent_tasks row, cases.lifecycle_stage"] --> G{"Gate: can_act<br/>(only if the step lists capabilities)"}
+    G -->|"active hold blocks a capability"| W["WAIT (blocked)<br/>until a hold is released"] --> G
+    G -->|"required sign-off missing"| ESC["ESCALATE<br/>a person decides where to go"]
+    G -->|allowed| RUN["Run the step<br/>check / integration / agent / approval /<br/>document / action / wait"]
+    RUN --> O["Outcome"]
+    O --> T{"Definition: outcome -> transition"}
+    T -->|"next / step:x / stage:y"| N["Next step"]
+    T -->|"hold:type"| HO["Open hold, then follow its on_open<br/>(or continue)"]
+    T -->|"end:name"| FIN["Finish: update case status, plan completed"]
+    T -->|"escalate / unmapped / failed"| ESC
+    N & HO --> F["finish_step<br/>outcome on the task + lifecycle.step_completed event"]
+```
+
+* **Gate** (`can_act`, [app/services/lifecycle.py](../app/services/lifecycle.py)): (1) any active
+  hold whose `restricted_capabilities` overlap the step's capabilities → the step waits; (2) every
+  `lifecycle.signoff.*` firm rule for those capabilities must be satisfied (e.g. no notice without
+  an approved attorney pre-demand review **in this plan**) → otherwise escalate. The sign-off check
+  is in code and rules, so an edited YAML cannot skip the attorney.
+* **Loop guard**: each step has `max_visits` (default 3); one more visit escalates.
+* **Durable waits**: approvals, timers and blocked steps hold no worker and survive restarts.
+
+### 3.2 The stages
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    [*] --> placement_intake: start (or a routing intake hold first)
+
+    state "01 Placement intake" as placement_intake {
+        intake_outcome --> intake_review: needs_review (FLAG)
+    }
+    placement_intake --> scrubs: accepted / on_hold / approved
+    placement_intake --> closing_review: review rejected
+
+    state "02 Scrubs" as scrubs {
+        scra_scrub --> lexisnexis_scrub: clear / active_duty (hold, continue)
+    }
+    scrubs --> pre_demand_review: clear
+    scrubs --> litigious_review: litigious
+    scrubs --> closing_review: bankruptcy
+    scrubs --> Escalated: deceased
+
+    state "Litigious review (attorney)" as litigious_review {
+        attorney_litigious_review --> release_litigious_hold: approved (different person)
+    }
+    litigious_review --> pre_demand_review: released
+    litigious_review --> closing_review: rejected
+
+    state "03 Attorney pre-demand review" as pre_demand_review {
+        scra_freshness --> pre_demand_checklist: fresh
+        pre_demand_checklist --> attorney_pre_demand_review: any outcome
+        attorney_pre_demand_review --> pre_demand_checklist: changes requested
+    }
+    pre_demand_review --> scra_refresh: SCRA stale / missing
+    scra_refresh --> pre_demand_review: re-scrubbed
+    pre_demand_review --> validation_notice: approved
+    pre_demand_review --> closing_review: rejected
+
+    state "04 Validation notice" as validation_notice {
+        pre_print --> generate_notice: pass
+        generate_notice --> mail_notice: generated
+    }
+    validation_notice --> Escalated: pre-print fail
+    validation_notice --> pre_suit_collection: mailed
+
+    state "05 Pre-suit (wait only)" as pre_suit_collection {
+        wait_suit_eligibility
+    }
+    pre_suit_collection --> ReadyForSuitReview: 45 days elapsed
+
+    state "Closing review (attorney)" as closing_review {
+        attorney_closing_review
+    }
+    closing_review --> ClosedReturnedToClient: approved
+    closing_review --> Escalated: rejected
+
+    Escalated --> [*]: a person resumes it somewhere
+    ReadyForSuitReview --> [*]
+    ClosedReturnedToClient --> [*]
+```
+
+### 3.3 Every step, in order
+
+Definition: [workflow_definitions/collections_lifecycle.yaml](../workflow_definitions/collections_lifecycle.yaml).
+Step code: checks / integrations / documents / actions / deadlines in
+[app/services/lifecycle_steps.py](../app/services/lifecycle_steps.py); approvals, holds,
+escalation in [app/services/lifecycle.py](../app/services/lifecycle.py); agent and timer handling
+in the workflow itself.
+
+**Start.** `start_plan` picks the client's workflow (`clients.config.lifecycle_workflow`, default
+`collections_lifecycle`), creates an `agent_plans` row that **pins the definition version**, and
+writes `lifecycle.started`. If intake already opened a hold whose type routes the case (today:
+`deceased`), the case is routed before any step runs.
+
+#### 01 Placement intake
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `intake_outcome` | check | Reads how intake left the case (`cases.status`) | accepted → 02 · on_hold → 02 (intake holds keep blocking) · needs_review → next · closed → end |
+| `intake_review` | approval | A reviewer or attorney looks at a FLAGged placement (rule `lifecycle.approval.intake_review`) | approved → 02 · rejected → closing review · changes requested → escalate |
+
+#### 02 Scrubs and monitoring
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `scra_scrub` | integration (DMDC, **fake**) | SCRA active-duty check → `compliance_checks` `scrub.scra` | clear → next · active_duty → hold `active_duty` (blocks default judgment only), continue |
+| `lexisnexis_scrub` | integration (LexisNexis, **fake**) | Bankruptcy / deceased / litigious → `compliance_checks` `scrub.lexisnexis` | clear → 03 · bankruptcy → hold → closing review · deceased → hold → escalate · litigious → hold → litigious review |
+
+**Litigious review** (only after a litigious match): `attorney_litigious_review` (approval,
+attorney: approve = "a different person") → `release_litigious_hold` (action: resolves the hold,
+recording the approving attorney) → 03. Rejected → closing review.
+
+#### 03 Attorney pre-demand review
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `scra_freshness` | check | Latest SCRA result younger than rule `lifecycle.scrub.scra_max_age_pre_demand` (30 days) | fresh → next · stale / missing → SCRA refresh stage, then back |
+| `pre_demand_checklist` | agent (Claude) | Pre-Demand Checklist Agent reads the case with read-only tools and answers the 6 checklist items from the YAML: supported / contradicted / unknown, each cited → `checklist.prefilled` event + summary on the task | all_supported / issues_found / failed → next (the attorney always reviews) |
+| `attorney_pre_demand_review` | approval | Attorney sign-off (rule `lifecycle.approval.pre_demand`, attorney only; the DB trigger also demands the attorney role). The approval summary shows the checklist result | approved → 04 · rejected → closing review · changes requested → checklist re-runs with the attorney's notes |
+
+#### 04 Validation notice
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `pre_print` | check | Full mailing address, balance > 0, creditor, both scrubs clear | pass → next · fail → escalate |
+| `generate_notice` | document | **Gate:** sign-off present + no hold blocking `send_validation_notice`. Locked template `validation_notice` v1 filled in, stored encrypted → `documents` row (`source_type template:validation_notice@v1`) | generated → next |
+| `mail_notice` | integration (print vendor, **fake**) | **Gate:** also `contact_consumer`. Mail only, never electronic → `integration_operations`, `communications`, `communication_deliveries`, document → final, `validation_notice.mailed` event | mailed → 05 |
+
+#### 05 Pre-suit collection (wait only)
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `wait_suit_eligibility` | wait | `case_deadlines` row: rule `lifecycle.suit.earliest_after_notice` = 45 days after `validation_notice.mailed`; durable timer | elapsed → **end: ready_for_suit_review** (case stays active) |
+
+#### Closing review
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `attorney_closing_review` | approval | Attorney approves closing and returning the account (rule `lifecycle.approval.closing_review`) | approved → **end: closed_returned_to_client** (case closed) · otherwise escalate |
+
+---
+
+## 4. Holds: things that can happen at any time
+
+A hold can open **at intake** (an intake rule names it), **from a step** (a scrub match) or **from
+a reported event** (`make case-event`; later the mail-sorting agent). There is one set of hold
+types, defined in the workflow YAML.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operator
+    participant WF as CaseLifecycleWorkflow
+    participant DB as PostgreSQL
+    actor Atty as Attorney
+
+    Op->>WF: report_event(bankruptcy_notice) [Update]
+    WF->>DB: open_hold: hold.opened event + case_holds row
+    alt hold type has on_open (bankruptcy -> closing review)
+        WF->>WF: interrupt: withdraw the pending approval / stop the timer
+        WF->>WF: continue at the closing review
+    else no on_open (e.g. hardship, fraud)
+        WF->>WF: carry on - a step needing a blocked capability waits
+    end
+    Atty->>WF: release_hold [Update] (role from the YAML)
+    WF->>DB: hold resolved + hold.released event
+    WF->>WF: blocked step re-checks and continues
+```
+
+| Hold type | Blocks | Released by | Routes the case | Opened by |
+|---|---|---|---|---|
+| `dispute` | suit, default judgment | attorney | - | intake (open, unverified dispute), event `dispute_received` |
+| `cease_and_desist` | calls, texts, emails | never clears | - | intake (cease-communication), event |
+| `bankruptcy` | contact, notice, suit, default, enforcement | attorney | closing review | scrub, event (intake REJECTs bankruptcy) |
+| `deceased` | suit, default, contact, notice | attorney | a person (escalate; probate/estate not built) | intake (ROUTE), scrub, event |
+| `active_duty` | default judgment | attorney | - | intake (HOLD), scrub, event |
+| `hardship` | contact, suit | attorney, reviewer | - | event |
+| `litigious_consumer` | contact, notice, suit | attorney | litigious review | scrub |
+| `represented_by_attorney` | contact | attorney | - | intake (FLAG), event |
+| `client_recall` | contact, notice, suit, default, enforcement | never clears | closing review | event |
+| `complaint` | contact, suit | attorney | - | event |
+| `fraud_identity_theft` | contact, notice, suit, default | attorney | - | event |
+| `motion_to_vacate` | enforcement | attorney | - | event |
+| `media_missing` | suit | attorney, reviewer | - | intake (HOLD) |
+
+Where the client's intake test cases and the lifecycle map disagree, **the test cases win**
+(e.g. SCRA only blocks default judgment, deceased is routed to a person instead of closed).
+
+---
+
+## 5. People in the loop: approvals, escalations
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant WF as CaseLifecycleWorkflow
+    participant DB as PostgreSQL
+    actor Rev as Reviewer / Attorney
+    participant CLI as make decide
+
+    WF->>DB: request_approval: approvals row (pending) -> task "waiting"
+    Note over WF: durable wait (no worker held, survives restarts)
+    Rev->>CLI: make approvals / make decide approval=... decision=approve
+    CLI->>WF: submit_decision [Temporal Update]
+    WF->>WF: validator: is THIS approval pending? not already decided?
+    WF->>DB: record_decision activity: role from the step's rule<br/>+ approvals trigger (attorney role for attorney_review)
+    alt refused (wrong role, ...)
+        DB-->>CLI: error, the workflow keeps waiting
+    else recorded
+        WF->>WF: approved / rejected / changes_requested -> transition from the YAML
+    end
+```
+
+* **Escalation** (unmapped outcome, missing sign-off, failure after retries, loop guard,
+  deceased routing): the case waits, with a "Needs attention" task. An attorney or reviewer runs
+  `make resume case=... to=stage:<key>|step:<id>|end:<ending> by=<email>`.
+* Roles: approvals per rule (`approver_roles`); hold release per hold type; reporting events:
+  operator, reviewer, attorney, firm admin; resuming: attorney, reviewer, firm admin.
+
+---
+
+## 6. Where each of the client's 22 test cases goes
+
+Verified end to end by `test_the_22_client_test_cases_through_intake_and_lifecycle`
+([tests/integration/test_durable.py](../tests/integration/test_durable.py)), with fake vendors
+returning "clear".
+
+| Test case | Intake | First stop in the lifecycle | After all approvals |
+|---|---|---|---|
+| Time-barred, bankruptcy, below minimum, outside FL footprint | REJECT | no case, no lifecycle | - |
+| Dispute verified (control), name parsing, padded id | ACCEPT | attorney pre-demand review | notice mailed → 45-day wait |
+| SCRA active duty | HOLD (`active_duty`) | attorney pre-demand review | notice mailed (only default judgment blocked) |
+| Open unverified dispute | HOLD (`dispute`) | attorney pre-demand review | notice mailed (suit blocked) |
+| Media not received | HOLD (`media_missing`) | attorney pre-demand review | notice mailed (suit blocked) |
+| Deceased | ROUTE (`deceased`) | escalated before any step | a person routes it (probate) |
+| Cease-communication | FLAG (`cease_and_desist`) | intake review | notice mailed (mail allowed; no calls/texts/emails) |
+| Represented by counsel | FLAG (`represented_by_attorney`) | intake review | **blocked at mailing** (contact through counsel; not built) |
+| 9 data problems (SSN/DOB blank, address mismatch, balance, PO box, ZIP/state, dates, product code, account date, duplicate) | FLAG | intake review | continue after the reviewer approves |
+
+---
+
+## 7. What gets written where
+
+| Table | Written when |
+|---|---|
+| `intake_batches`, `intake_records` | intake: the file and every line (SSN encrypted), outcome + findings |
+| `consumers`, `accounts`, `cases` | intake: non-rejected placements; `cases.lifecycle_stage` / `status` updated by the lifecycle |
+| `case_holds` | intake rules, scrub outcomes, reported events; resolved on release |
+| `workflow_definitions` | `make load-workflows` (versioned) |
+| `agent_plans` | one per lifecycle run of a case: pins the definition version + Temporal workflow id |
+| `agent_tasks` | one per step run (+ one per escalation); `result_refs` holds the outcome |
+| `agent_executions` | one per agent run (notes extraction, checklist) |
+| `approvals` | approval steps; decided via `make decide` |
+| `compliance_checks` | scrub results (`scrub.scra`, `scrub.lexisnexis`) |
+| `integrations`, `integration_operations` | every vendor call (idempotency key = the step's task id) |
+| `documents` | generated letters (encrypted file under `.data/objects/`) |
+| `communications`, `communication_deliveries` | mailed letters |
+| `case_deadlines` | timer steps (rule ref + calculation inputs) |
+| `case_events` (append-only) | everything: intake decision, stage entered, step completed, holds, approvals, checklist, documents, mailings, escalations, end |
+
+---
+
+## 8. Running it
+
+```bash
+make up && make worker                         # services + worker (keep running)
+make lifecycle case=SYN-00002                  # a seeded case (or NPF-... after intake)
+make lifecycle case=SYN-00004 fake=lexisnexis=bankruptcy   # steer the fake vendors (dev only)
+make case-status case=SYN-00002                # state, stage, step, holds, every step's outcome
+make approvals                                 # pending approvals
+make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
+make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."
+make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
+make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
+```
+
+Seed users: `attorney@example.com` (attorney + reviewer), `reviewer@example.com`,
+`operator@example.com`, `firm.admin@example.com`, `client.viewer@example.com`.
+
+## 9. Changing the lifecycle
+
+1. Edit [workflow_definitions/collections_lifecycle.yaml](../workflow_definitions/collections_lifecycle.yaml)
+   (timings and approver roles are firm rules in [rules/baseline_rules.yaml](../rules/baseline_rules.yaml)).
+2. `make load-rules` (if rules changed), then `make load-workflows`. Validation refuses the file if
+   any step outcome is unhandled, a target / rule / agent / vendor / hold type is unknown, or a
+   step is unreachable.
+3. New cases use the new version; running cases keep theirs.
+4. A new **kind** of building block (a new check, vendor operation, agent or template) needs code:
+   register it in [app/lifecycle/catalog.py](../app/lifecycle/catalog.py) with its outcomes and
+   implement it in [app/services/lifecycle_steps.py](../app/services/lifecycle_steps.py).
+
+## 10. Not built yet
+
+* Real vendors (DMDC, LexisNexis, PACER, print/mail, e-filing, payments): fakes only, refused
+  outside local/test.
+* The attorney-approved Regulation F notice text (the template is a marked placeholder).
+* Stage 05 collection activity and stages 06-11; probate/estate handling; sending to counsel.
+* Moving running cases to a new definition version; court/business-day calendars (deadlines are
+  calendar days, UTC); the mail-sorting agent that will report events automatically.
+* Timings from the 2023 map (SCRA 30 days, 45 days to suit) need attorney confirmation.
