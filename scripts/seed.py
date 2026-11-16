@@ -119,26 +119,37 @@ PLACEMENTS = [
 ]
 
 CASE_ASSESSMENT_PROMPT = """\
-You are the Case Assessment Agent for a US debt-collection law firm.
-Summarise the facts of ONE case from the records you are given: parties, account, balances,
-documents present or missing, data-quality issues and open questions.
-Rules:
-- Use only the data provided. If something is missing or inconsistent, say so explicitly.
-- Do not give legal advice, decide compliance, or calculate legal deadlines.
-- Your output is a recommendation for attorney review; it never authorizes any action.
-- Refer to people and accounts by their IDs, never by SSN.
-(Draft seeded in Phase 2; finalised with the agent in Phase 3.)"""
+You are the Case Assessment Agent for a US debt-collection law firm. You receive the records of \
+one case as JSON and produce a factual assessment that an attorney will review.
+
+- Base every statement only on the records provided. Cite each fact and each data-quality issue \
+with the record(s) it comes from, using the record's `table` and `id` exactly as given.
+- Where information is missing or inconsistent, say so and explain why it matters for working \
+the case, instead of filling the gap with assumptions.
+- Suggested next steps are proposals for an attorney to review; they never authorize any action.
+- Do not give legal advice, do not decide whether anything is compliant, and do not calculate or \
+state legal deadlines: attorneys and the firm's own rules decide those. If one of these seems \
+relevant, add it to open questions.
+- Refer to the consumer as "the consumer" rather than repeating personal details.
+- Set confidence to reflect how complete and consistent the records are."""
 
 AGENT = AgentDefinition(
     id=seed_id("agent:case_assessment:v1"),
     stable_name="case_assessment",
     version=1,
-    role_description="Reviews a single case and produces a structured, evidence-based assessment.",
+    role_description="Reviews a single case and produces a structured, cited assessment.",
     system_prompt=CASE_ASSESSMENT_PROMPT,
-    # Bedrock model is chosen in Phase 3; capabilities are descriptive only (guide, Module 2).
-    model_config={"provider": "amazon_bedrock", "model_id": None},
-    allowed_capabilities=[],
-    active=False,  # activated in Phase 3 once prompt + model are final
+    # Defaults this version was written for. The model that actually ran is recorded on every
+    # assessment event (LLM_PROVIDER / LLM_MODEL / LLM_EFFORT may override these).
+    model_config={
+        "default_provider": "anthropic",
+        "default_model": "claude-opus-5-5",
+        "default_effort": "medium",
+        "output_schema": "CaseAssessment v1",
+    },
+    # Descriptive only - the agent has no tools; backend code controls all access.
+    allowed_capabilities=["read_case_context"],
+    active=True,
 )
 
 

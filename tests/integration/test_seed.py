@@ -54,7 +54,7 @@ async def test_seed_creates_synthetic_data_once(scratch: ScratchDatabases) -> No
         emails = await conn.fetch("SELECT email FROM users")
         assert all(r["email"].endswith("@example.com") for r in emails)
         agent = await conn.fetchrow("SELECT stable_name, version, active FROM agent_definitions")
-        assert tuple(agent) == ("case_assessment", 1, False)
+        assert tuple(agent) == ("case_assessment", 1, True)
     finally:
         await conn.close()
 

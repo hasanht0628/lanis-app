@@ -77,6 +77,21 @@ class TemporalSettings(BaseSettings):
         return self
 
 
+class LlmSettings(BaseSettings):
+    """Which LLM the agents use. Switching provider/model is a configuration change only
+    (app/agents/models.py builds the model from these settings)."""
+
+    model_config = _settings_config("LLM_")
+
+    provider: Literal["anthropic"] = "anthropic"  # bedrock: added once AWS access exists
+    model: str = "claude-opus-5-5"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    max_output_tokens: int = Field(default=16000, ge=1024)
+    request_timeout_seconds: float = Field(default=180.0, gt=0)
+    # Standard Anthropic variable name (no LLM_ prefix). Never logged (SecretStr).
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
+
+
 class LoggingSettings(BaseSettings):
     model_config = _settings_config("LOG_")
 
@@ -93,6 +108,7 @@ class Settings(BaseSettings):
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)  # type: ignore[arg-type]
     temporal: TemporalSettings = Field(default_factory=TemporalSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    llm: LlmSettings = Field(default_factory=LlmSettings)
 
     @property
     def is_local(self) -> bool:

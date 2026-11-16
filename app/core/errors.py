@@ -30,3 +30,7 @@ class NotFoundError(PermanentBusinessError):
 
 class PermissionDeniedError(PermanentBusinessError):
     """The caller is authenticated but not allowed to perform this action."""
+
+
+class ConfigurationError(LanisError):
+    """The application is misconfigured (e.g. a missing API key). Fix the config, don't retry."""

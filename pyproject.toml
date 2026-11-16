@@ -15,6 +15,7 @@ dependencies = [
     "temporalio>=1.36.0,<2",
     "structlog>=26.1.0",
     "pgvector>=0.4",
+    "pydantic-ai-slim[anthropic]>=2.68",
 ]
 
 [dependency-groups]
@@ -51,9 +52,10 @@ known-first-party = ["app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Integration tests need `make up` (Postgres + Temporal). Run them with `make test-integration`.
-addopts = "-ra -m 'not integration'"
+addopts = "-ra -m 'not integration and not live_llm'"
 markers = [
     "integration: needs the local Postgres + Temporal services running",
+    "live_llm: calls the real LLM API (costs money) - run explicitly with `make test-live`",
 ]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"

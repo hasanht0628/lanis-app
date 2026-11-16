@@ -3,8 +3,8 @@
 AI-native debt collections law firm platform: **PydanticAI** agents, **Temporal** durable workflows,
 **PostgreSQL + pgvector**, **FastAPI**. Inference via **Amazon Bedrock**.
 
-> Status: **Phase 2 - database schema** done: the 35-table V1.2 schema, migrations, synthetic seed
-> data. Agents (Phase 3+) come next.
+> Status: **Phase 3 - Case Assessment Agent** (PydanticAI + Claude Opus 5.5) on top of the
+> Phase 1 platform and Phase 2 schema. Next: running agents inside Temporal (Phase 4).
 > Architecture inputs: [docs/ai_law_firm_claude_code_architecture_v1_2/](docs/ai_law_firm_claude_code_architecture_v1_2/)
 
 ## How it fits together
@@ -65,6 +65,8 @@ colima stop        # (macOS) also free the VM's memory when you're done for the 
 make api / worker  # app processes
 make test          # unit + workflow tests (no Docker needed)
 make test-integration   # tests against the running services
+make test-live     # REAL Claude calls (costs money) - only when you mean it
+make assess case=SYN-00002   # assess one case with Claude (costs money)
 make smoke         # end-to-end check   |  make smoke-worker  (through your running worker)
 make lint / fmt
 make logs s=temporal    # service logs
@@ -96,6 +98,27 @@ make reset-all     # wipe ALL local data (app + Temporal) and start fresh
 - **Seed data** is synthetic only. SSNs, compliance policy rules and legal deadline rules are
   deliberately left empty.
 
+## Case Assessment Agent (Phase 3)
+
+Add your key to `.env` (`ANTHROPIC_API_KEY=...`), then:
+
+```bash
+make assess case=SYN-00002     # any seeded case: SYN-00001 .. SYN-00006
+```
+
+- **What it does:** loads one case (read-only), sends Claude a minimised summary (never the SSN; date of birth included;
+  account numbers and contact details only as "on file / missing"), and gets back a structured
+  assessment: summary, cited facts, missing information, data-quality issues, suggested next
+  steps, open questions, confidence. No deadlines, compliance decisions or legal advice.
+- **Guard rails in code:** the agent has no tools (it cannot touch the database); every citation
+  must match a record that was sent, or Claude gets one correction and then the run fails.
+- **Saved on the case:** each run is an `agent_executions` row plus a `case_assessment.completed`
+  (or `.failed`) case event - append-only, re-runs add history. Every assessment is marked
+  `requires_attorney_review` by code, with the agent version, model, effort and token usage.
+- **Switching model/provider** is configuration: `LLM_PROVIDER`, `LLM_MODEL`, `LLM_EFFORT`
+  (default `claude-opus-5-5`, effort `medium`). Only `app/agents/models.py` knows providers.
+- **Prompt** lives in `agent_definitions` (versioned); change it with a new version, not in place.
+
 ## Try the durable workflow
 
 ```bash
@@ -119,7 +142,8 @@ app/
   core/              config (env-driven), error types
   observability/     structured logging + PII redaction
   db/                SQLAlchemy base, async session; models/ = the 35 V1.2 tables
-  services/          business rules between API/agents and the DB (e.g. role assignment)
+  agents/            PydanticAI agents (models.py = provider switch; case_assessment/)
+  services/          business rules between API/agents and the DB (role assignment, case assessment)
   api/               routes, dependencies, middleware, error handlers
   orchestration/     Temporal client, worker, registry, interceptors (not the server itself)
   workflows/         deterministic workflow code; contracts/ = payload models

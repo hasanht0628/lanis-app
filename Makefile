@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed smoke smoke-worker test test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed assess smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -26,6 +26,10 @@ api: ## Run FastAPI with hot reload on :8000
 
 worker: ## Run the Temporal worker
 	uv run python -m app.orchestration.worker
+
+assess: ## Assess a case with the Case Assessment Agent (calls Claude), e.g. `make assess case=SYN-00002`
+	@test -n "$(case)" || (echo "usage: make assess case=SYN-00002" && exit 2)
+	uv run python scripts/assess_case.py $(case)
 
 # ---------------------------------------------------------------- database
 migrate: ## Apply database migrations
@@ -55,6 +59,9 @@ test: ## Unit + workflow tests (no Docker needed)
 
 test-integration: ## Integration tests (needs `make up`)
 	uv run pytest -m integration
+
+test-live: ## Live LLM tests - REAL API calls, costs money (needs ANTHROPIC_API_KEY + `make up`)
+	uv run pytest -m live_llm
 
 lint: ## Lint and format check
 	uv run ruff check . && uv run ruff format --check .
