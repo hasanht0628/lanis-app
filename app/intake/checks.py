@@ -22,7 +22,7 @@ class Finding:
     detail: str
     source: str  # "check:<name>" or "rule:<rule_key>@v<n>"
     lines: tuple[int, ...] = field(default=())
-    restricts: tuple[str, ...] = field(default=())
+    hold: str | None = None  # lifecycle hold type to open (rules only)
 
 
 def check_placement(placement: Placement, layout: Layout) -> list[Finding]:

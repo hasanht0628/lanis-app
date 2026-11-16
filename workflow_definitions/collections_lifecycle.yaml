@@ -148,7 +148,7 @@ stages:
         operation: scra_check
         outcomes:
           clear: stage:pre_demand_review
-          active_duty: hold:active_duty
+          active_duty: hold:active_duty then stage:pre_demand_review
 
   # ------------------------------------------------------------ 04
   - key: validation_notice
@@ -221,33 +221,42 @@ endings:
     case_status: closed
     closure_reason: already_closed
 
-# Holds can open at any stage (from a step outcome or a reported event). `restricts`: the
-# capabilities they block (a step using one waits until the hold is released).
+# Holds can open at any stage: from a step outcome, a reported event, or at intake (intake rules
+# name the hold type in rules/baseline_rules.yaml `hold`; it must be defined here).
+# `restricts`: the capabilities they block (a step using one waits until the hold is released).
 # `release_roles`: who may release it (empty: it never clears). `on_open`: where the case goes.
+#
+# Where the client's intake test cases (docs/case file/NPF_test_cases.csv) and the lifecycle map
+# differ, the test cases win (project owner, 2026-11-16) - marked "test file:" below.
 holds:
   dispute:
     title: Dispute or validation request
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment]
+    # test file: "HOLD - verify before suit" (the map stops all collection).
+    restricts: [file_lawsuit, default_judgment]
     release_roles: [attorney]
   cease_and_desist:
     title: Cease and desist
-    restricts: [contact_consumer, call, text, email, send_validation_notice]
+    # test file: "FLAG - no calls/texts/emails" (the map stops all collection). Never clears (map).
+    restricts: [call, text, email]
     release_roles: []
   bankruptcy:
     title: Bankruptcy
+    # At intake the test file REJECTs bankruptcy (no case). Found later: closing review (map).
     restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
     release_roles: [attorney]
     on_open: stage:closing_review
   deceased:
     title: Deceased
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    # test file: "ROUTE - probate/estate, no suit vs debtor" (the map closes the account). Estate
+    # handling is not built yet: a person decides where the case goes.
+    restricts: [file_lawsuit, default_judgment, contact_consumer, send_validation_notice]
     release_roles: [attorney]
-    on_open: stage:closing_review
+    on_open: escalate
   active_duty:
     title: Active duty (SCRA)
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    # test file: "HOLD - no default judgment" (the map closes pre-suit). Work continues.
+    restricts: [default_judgment]
     release_roles: [attorney]
-    on_open: stage:closing_review
   hardship:
     title: Hardship
     restricts: [contact_consumer, file_lawsuit]
@@ -259,6 +268,7 @@ holds:
     on_open: stage:litigious_review
   represented_by_attorney:
     title: Represented by an attorney (communicate through counsel)
+    # test file: "FLAG - contact counsel only" (same as the map).
     restricts: [contact_consumer]
     release_roles: [attorney]
   client_recall:
@@ -278,6 +288,12 @@ holds:
     title: Motion to vacate judgment
     restricts: [enforcement]
     release_roles: [attorney]
+  media_missing:
+    title: Account media not received
+    # test file: "HOLD - cannot file without media". Not a hold on the map (it is a stage 03/06
+    # document check); released when the media arrives.
+    restricts: [file_lawsuit]
+    release_roles: [attorney, reviewer]
 
 # Events reported from outside the workflow (by a person now; by the mail-sorting agent later).
 events:

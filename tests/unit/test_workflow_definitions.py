@@ -139,3 +139,36 @@ def test_fake_vendors_only_return_declared_outcomes(provider_operation: tuple[st
     for wanted in (*INTEGRATIONS[provider_operation].outcomes, "nonsense", None):
         got = asyncio.run(adapter.call(operation, {"fake_outcome": wanted}, idempotency_key="k"))
         assert got.outcome in INTEGRATIONS[provider_operation].outcomes
+
+
+def test_intake_hold_types_must_be_defined() -> None:
+    data = raw()
+    del data["holds"]["media_missing"]
+    intake_holds = {r["parameters"]["hold"] for r in read_rule_file(RULES_FILE)
+                    if "hold" in r["parameters"]}  # fmt: skip
+    found = validate_definition(
+        WorkflowSpec.model_validate(data), rule_keys=RULE_KEYS, required_holds=intake_holds
+    )
+    assert found == ["hold type 'media_missing' is used by a firm rule but not defined here"]
+
+
+def test_a_hold_can_say_where_to_continue() -> None:
+    from app.lifecycle.definition import after_hold
+
+    spec = WorkflowSpec.model_validate(raw())
+    # active_duty does not route (test file: work continues) -> the explicit `then` applies
+    target = parse_transition(
+        "hold:active_duty then stage:pre_demand_review", spec, "scra_refresh", "scra_rescrub"
+    )
+    assert (target.kind, target.name) == ("hold", "active_duty")
+    follow = after_hold(spec, target)
+    assert (follow.stage, follow.step) == ("pre_demand_review", "scra_freshness")
+    # a routing hold always wins over `then`
+    routed = parse_transition(
+        "hold:bankruptcy then stage:pre_demand_review", spec, "scra_refresh", "scra_rescrub"
+    )
+    assert after_hold(spec, routed).stage == "closing_review"
+    # without `then`, a non-routing hold on the last step of a stage has nowhere to go
+    data = raw()
+    step(data, "scra_refresh", "scra_rescrub")["outcomes"]["active_duty"] = "hold:active_duty"
+    assert any("`next` after the last step" in p for p in problems(data))

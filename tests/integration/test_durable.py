@@ -28,11 +28,9 @@ from app.agents.case_tools.tools import set_tool_database
 from app.agents.models import set_model_override
 from app.core.config import DatabaseSettings, Settings, get_settings
 from app.db.session import Database
-from app.lifecycle.repository import read_definition_files, sync_workflow_definitions
 from app.orchestration.client import build_data_converter, connect_temporal
 from app.orchestration.registry import WORKFLOWS, bound_activities
 from app.orchestration.worker import build_worker
-from app.rules.repository import read_rule_file, sync_rules
 from app.services.approvals import submit_decision
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow
 from app.workflows.contracts.intake import IntakeInput
@@ -41,8 +39,8 @@ from app.workflows.intake import PlacementIntakeWorkflow
 from tests.support.durable import outcomes_by_case, subset_file
 from tests.support.fake_checklist import fake_checklist_model
 from tests.support.fake_extractor import fake_extractor_model
+from tests.support.firm_config import load_firm_config
 from tests.support.intake_expectations import PLACEMENT_FILE, score
-from tests.support.intake_fixtures import RULES_FILE
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -66,12 +64,7 @@ async def env(scratch: ScratchDatabases, tmp_path: Path) -> AsyncIterator[dict[s
     assert seeded.returncode == 0, seeded.stderr
     url = app_sqlalchemy_url(name)
     db = Database(DatabaseSettings(url=SecretStr(url)))
-    async with db.session() as session:
-        await sync_rules(session, read_rule_file(RULES_FILE), source="test")
-        await session.commit()
-    async with db.session() as session:
-        await sync_workflow_definitions(session, read_definition_files())
-        await session.commit()
+    await load_firm_config(db)
     settings = Settings(
         database=DatabaseSettings(url=SecretStr(url)),
         pii_encryption_key=SecretStr(new_pii_key()),
@@ -313,3 +306,118 @@ async def test_a_pending_lifecycle_approval_survives_a_worker_restart(env: dict[
         await handle.terminate("test done")
     mails = await fetch(env, "SELECT count(*) FROM communications WHERE case_id = $1", case_id)
     assert mails[0][0] == 1  # mailed exactly once
+
+
+# ---------------------------------------------------------------- the 22 client test cases
+
+# Where each test-file case must come to rest once intake has started its lifecycle (fake vendors
+# all "clear", fake checklist). (state, step) - None: rejected at intake, no case, no lifecycle.
+FIRST_STOP: dict[str, tuple[str, str | None] | None] = {
+    # REJECT - no case
+    "004273887": None, "000263641": None, "002087480": None, "001554433": None,
+    # ACCEPT - straight to the attorney pre-demand review
+    "004550699": ("awaiting_approval", "attorney_pre_demand_review"),
+    "003945353": ("awaiting_approval", "attorney_pre_demand_review"),
+    "003480779": ("awaiting_approval", "attorney_pre_demand_review"),
+    # HOLD - work continues (holds only block what the test file says), so also pre-demand review
+    "004228115": ("awaiting_approval", "attorney_pre_demand_review"),  # SCRA: no default only
+    "000508218": ("awaiting_approval", "attorney_pre_demand_review"),  # dispute: no suit yet
+    "002714842": ("awaiting_approval", "attorney_pre_demand_review"),  # media: no suit yet
+    # ROUTE - deceased: routed to a person (probate/estate handling is not built)
+    "003375429": ("escalated", None),  # before any step runs
+    # FLAG - a reviewer looks first
+    **{
+        case: ("awaiting_approval", "intake_review")
+        for case in (
+            "003848386", "001697483", "003870460", "004081987", "003643250", "000505617",
+            "002561840", "000640639", "004589922", "001919532", "000160998",
+        )
+    },
+}  # fmt: skip
+
+# After every review is approved: does the validation notice go out? (test file: mail is fine
+# under cease-communication; a represented consumer is contacted through counsel only.)
+NOTICE_MAILED = {"004228115", "000508218", "002714842", "003848386", "004550699"}
+NOTICE_BLOCKED = {"001697483": "represented_by_attorney"}
+
+
+async def test_the_22_client_test_cases_through_intake_and_lifecycle(
+    env: dict[str, Any], tmp_path: Path
+) -> None:
+    path = subset_file(tmp_path, set(FIRST_STOP))
+    task_queue = f"durable-{uuid4().hex[:8]}"
+    users = {r["email"]: r["id"] for r in await fetch(env, "SELECT email, id FROM users")}
+
+    async def handle_of(case: str) -> Any:
+        row = await fetch(env, "SELECT id FROM cases WHERE case_number = $1", f"NPF-{case}")
+        return env["client"].get_workflow_handle(f"lifecycle-{row[0]['id']}")
+
+    async def settle(handle: Any) -> Any:
+        resting = ("awaiting_approval", "escalated", "blocked", "waiting", "ended")
+        async with asyncio.timeout(90):
+            while True:
+                try:
+                    p = await handle.query(CaseLifecycleWorkflow.progress)
+                    if p.state in resting:
+                        return p
+                except Exception:  # not started yet
+                    pass
+                await asyncio.sleep(0.3)
+
+    async def approve(handle: Any, step: str, email: str) -> Any:
+        p = await settle(handle)
+        assert (p.state, p.step) == ("awaiting_approval", step), p
+        await submit_decision(
+            env["client"], env["db"], approval_id=p.pending_approval_id,
+            reviewer_user_id=users[email], decision="approve", notes=None,
+        )  # fmt: skip
+        async with asyncio.timeout(60):  # wait until the workflow has moved past this approval
+            while (await handle.query(CaseLifecycleWorkflow.progress)).pending_approval_id == (  # noqa: ASYNC110
+                p.pending_approval_id
+            ):
+                await asyncio.sleep(0.2)
+        return await settle(handle)
+
+    async with worker(env, task_queue):
+        result = await env["client"].execute_workflow(
+            PlacementIntakeWorkflow.run,
+            IntakeInput(client_code="NPF", file_path=str(path), lifecycle=True),
+            id=f"intake-test-{uuid4().hex}",
+            task_queue=task_queue,
+        )
+        assert result.outcomes == {"ACCEPT": 3, "FLAG": 11, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
+        assert score(await outcomes_by_case(env["name"], result.batch_id)) == []
+
+        handles = {}
+        for case, stop in FIRST_STOP.items():
+            if stop is None:
+                cases = await fetch(
+                    env, "SELECT 1 FROM cases WHERE case_number = $1", f"NPF-{case}"
+                )
+                assert cases == [], f"{case} was rejected: no case, no lifecycle"
+                continue
+            handles[case] = await handle_of(case)
+            p = await settle(handles[case])
+            assert (p.state, p.step) == stop, (case, p)
+        deceased = await settle(handles["003375429"])
+        assert "deceased hold opened at intake" in (deceased.escalation_reason or "")
+
+        # Approve every review on the notice path and see where each case ends up.
+        for case in sorted(NOTICE_MAILED | set(NOTICE_BLOCKED)):
+            p = await settle(handles[case])
+            if p.step == "intake_review":
+                p = await approve(handles[case], "intake_review", "reviewer@example.com")
+            p = await approve(handles[case], "attorney_pre_demand_review", "attorney@example.com")
+            if case in NOTICE_MAILED:
+                assert (p.state, p.stage) == ("waiting", "pre_suit_collection"), (case, p)
+            else:
+                assert (p.state, p.step) == ("blocked", "mail_notice"), (case, p)
+                assert NOTICE_BLOCKED[case] in p.blocked_by[0]
+        mailed = await fetch(
+            env,
+            "SELECT c.case_number FROM communications m JOIN cases c ON c.id = m.case_id",
+        )
+        assert sorted(r["case_number"] for r in mailed) == sorted(f"NPF-{c}" for c in NOTICE_MAILED)
+
+        for handle in handles.values():
+            await handle.terminate("test done")

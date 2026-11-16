@@ -124,6 +124,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         self._last_reviewer_id: UUID | None = None
         # holds / interrupts / waiting
         self._interrupt: Target | None = None
+        self._interrupt_reason: str | None = None
         self._holds_version = 0
         self._blocked_by: list[str] = []
         self._waiting_until: Any = None
@@ -210,6 +211,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             self._interrupt = parse_transition(
                 hold_spec.on_open, spec, self._stage or spec.start_stage, None
             )
+            self._interrupt_reason = f"{hold_type} hold opened ({event.event_type})"
         return EventReported(event_type=event.event_type, hold=hold)
 
     @report_event.validator
@@ -298,10 +300,27 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         else:
             start = self._spec.start_stage
             target = parse_transition(f"stage:{start}", self._spec, start, None)
+            if workflow.patched("route-holds-opened-before-start"):
+                await self._route_existing_holds()
         self._state = "running"
         result = await self._drive(params, target)
         await workflow.wait_condition(workflow.all_handlers_finished)
         return result
+
+    async def _route_existing_holds(self) -> None:
+        """Holds opened before the lifecycle started (at intake) route the case like any other:
+        the first active hold whose type has `on_open` decides where the case begins."""
+        assert self._spec is not None and self._case_id is not None
+        holds = await workflow.execute_activity_method(
+            LifecycleActivities.active_holds, self._case_id, **ACTIVITY
+        )
+        for hold in holds:
+            hold_spec = self._spec.holds.get(hold.hold_type)
+            if hold_spec is not None and hold_spec.on_open is not None:
+                start = self._spec.start_stage
+                self._interrupt = parse_transition(hold_spec.on_open, self._spec, start, None)
+                self._interrupt_reason = f"{hold.hold_type} hold opened at intake"
+                return
 
     async def _drive(self, params: LifecycleInput, target: Target) -> LifecycleResult:
         spec = self._spec
@@ -310,6 +329,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         while True:
             if self._interrupt is not None:
                 target, self._interrupt = self._interrupt, None
+                escalation_reason = self._interrupt_reason or "a hold routed the case"
+                self._interrupt_reason = None
             if target.kind == "end":
                 assert target.name is not None
                 return await self._end(target.name)

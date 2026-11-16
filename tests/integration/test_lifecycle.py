@@ -37,7 +37,6 @@ from app.lifecycle.repository import (
 )
 from app.orchestration.registry import WORKFLOWS, bound_activities
 from app.orchestration.worker import build_worker
-from app.rules.repository import read_rule_file, sync_rules
 from app.services.approvals import submit_decision
 from app.storage import object_store
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow
@@ -49,7 +48,7 @@ from app.workflows.contracts.lifecycle import (
     ResumeInput,
 )
 from tests.support.fake_checklist import fake_checklist_model
-from tests.support.intake_fixtures import RULES_FILE
+from tests.support.firm_config import load_firm_config
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -81,12 +80,7 @@ async def env(
     assert seeded.returncode == 0, seeded.stderr
     url = app_sqlalchemy_url(name)
     db = Database(DatabaseSettings(url=SecretStr(url)))
-    async with db.session() as session:
-        await sync_rules(session, read_rule_file(RULES_FILE), source="test")
-        await session.commit()
-    async with db.session() as session:
-        await sync_workflow_definitions(session, read_definition_files())
-        await session.commit()
+    await load_firm_config(db)
     settings = Settings(
         database=DatabaseSettings(url=SecretStr(url)),
         pii_encryption_key=SecretStr(new_pii_key()),
@@ -306,7 +300,7 @@ async def test_bankruptcy_scrub_holds_and_routes_to_closing(env: dict[str, Any])
     assert await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target) == []
 
 
-async def test_a_dispute_blocks_the_notice_until_an_attorney_releases_it(
+async def test_a_fraud_report_blocks_the_notice_until_an_attorney_releases_it(
     env: dict[str, Any],
 ) -> None:
     handle, target = await start(env, "SYN-00005")
@@ -319,27 +313,27 @@ async def test_a_dispute_blocks_the_notice_until_an_attorney_releases_it(
         await handle.execute_update(
             CaseLifecycleWorkflow.report_event,
             ReportEventInput(
-                event_type="dispute_received",
+                event_type="fraud_reported",
                 reported_by_user_id=await user(env, "client.viewer@example.com"),
             ),
         )
     reported = await handle.execute_update(
         CaseLifecycleWorkflow.report_event,
         ReportEventInput(
-            event_type="dispute_received",
+            event_type="fraud_reported",
             reported_by_user_id=await user(env, "operator@example.com"),
-            note="Consumer letter disputing the balance.",
+            note="Consumer reports identity theft.",
         ),
     )
     await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
     progress = await until(handle, lambda p: p.state == "blocked")
-    assert progress.step == "generate_notice" and "dispute" in progress.blocked_by[0]
+    assert progress.step == "generate_notice" and "fraud_identity_theft" in progress.blocked_by[0]
     assert await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target) == []
 
     release = ReleaseHoldInput(
         hold_id=reported.hold.id, user_id=await user(env, "reviewer@example.com")
     )
-    with pytest.raises(WorkflowUpdateFailedError):  # dispute holds: attorney only
+    with pytest.raises(WorkflowUpdateFailedError):  # fraud holds: attorney only
         await handle.execute_update(CaseLifecycleWorkflow.release_hold, release)
     await handle.execute_update(
         CaseLifecycleWorkflow.release_hold,

@@ -10,6 +10,8 @@ A definition is a state machine:
     step:<id>       another step of the same stage
     stage:<key>     the first step of another stage
     hold:<type>     open a hold of that type, then follow the hold's `on_open` (or `next`)
+    hold:<type> then <transition>
+                    same, but continue with <transition> when the hold does not route the case
     end:<ending>    finish the lifecycle (endings say what happens to the case)
     escalate        stop and ask a person (they choose where the case continues)
 * holds: types that can be opened at any stage, what they block and who may release them
@@ -146,11 +148,19 @@ class Target:
     stage: str | None = None
     step: str | None = None
     name: str | None = None  # hold type / ending
+    then: str | None = None  # hold: where to continue if the hold does not route the case
 
 
 def parse_transition(text: str, spec: WorkflowSpec, stage_key: str, step_id: str | None) -> Target:
     """Resolve a transition string at (stage, step). Raises ValueError if it is invalid."""
     text = text.strip()
+    if text.startswith("hold:") and " then " in text:
+        hold_text, _, then = text.partition(" then ")
+        hold = parse_transition(hold_text, spec, stage_key, step_id)
+        follow = parse_transition(then, spec, stage_key, step_id)  # validates it
+        if follow.kind == "hold":
+            raise ValueError("`then` cannot open another hold")
+        return Target("hold", stage=stage_key, step=step_id, name=hold.name, then=then.strip())
     if text == "escalate":
         return Target("escalate")
     if text == "next":
@@ -184,17 +194,30 @@ def after_hold(spec: WorkflowSpec, hold: Target) -> Target:
     """Where a case goes once a `hold:<type>` transition has opened the hold."""
     assert hold.kind == "hold" and hold.name is not None and hold.stage is not None
     on_open = spec.holds[hold.name].on_open
-    if on_open is not None:
+    if on_open is not None:  # a routing hold always wins
         return parse_transition(on_open, spec, hold.stage, None)
+    if hold.then is not None:
+        return parse_transition(hold.then, spec, hold.stage, hold.step)
     return parse_transition("next", spec, hold.stage, hold.step)
 
 
 # ---------------------------------------------------------------- validation
 
 
-def validate_definition(spec: WorkflowSpec, *, rule_keys: set[str] | None = None) -> list[str]:
-    """Every problem found (empty list: valid). `rule_keys`: policy rules in force, if known."""
+def validate_definition(
+    spec: WorkflowSpec,
+    *,
+    rule_keys: set[str] | None = None,
+    required_holds: set[str] | None = None,
+) -> list[str]:
+    """Every problem found (empty list: valid).
+
+    `rule_keys`: policy rules in force, if known. `required_holds`: hold types other parts of the
+    system open (e.g. intake rules' `hold`), which this definition must therefore define.
+    """
     problems: list[str] = []
+    for hold_type in sorted((required_holds or set()) - set(spec.holds)):
+        problems.append(f"hold type {hold_type!r} is used by a firm rule but not defined here")
     stage_keys = [s.key for s in spec.stages]
     if len(stage_keys) != len(set(stage_keys)):
         problems.append("duplicate stage key")

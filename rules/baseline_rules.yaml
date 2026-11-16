@@ -5,8 +5,9 @@
 # always show which rule applied to a case on a given date. Never edit policy_rules directly.
 #
 # Deterministic code applies these rules (app/intake/decision.py); agents only see the results.
-# Outcomes: REJECT (no case) > ROUTE > HOLD > FLAG > ACCEPT. `restricts` adds a case hold that
-# blocks the listed capabilities.
+# Outcomes: REJECT (no case) > ROUTE > HOLD > FLAG > ACCEPT. `hold` opens a case hold of that type
+# (one of the lifecycle map's hold types): WHAT it blocks, who may release it and where it sends
+# the case are defined once, in the workflow definition (workflow_definitions/*.yaml `holds`).
 #
 # Values marked `needs_attorney_confirmation: true` are baseline assumptions, not verified law.
 
@@ -64,7 +65,7 @@ rules:
     parameters:
       outcome: ROUTE
       reason: deceased_route_probate
-      restricts: [file_lawsuit, contact_consumer]
+      hold: deceased
 
   - rule_key: intake.scra_active_duty
     description: Consumer on active military duty (SCRA); hold, no default judgment.
@@ -72,7 +73,7 @@ rules:
     parameters:
       outcome: HOLD
       reason: scra_active_duty
-      restricts: [default_judgment]
+      hold: active_duty
 
   # ------------------------------------------------------------ disputes and evidence
   - rule_key: intake.dispute_unverified
@@ -81,7 +82,7 @@ rules:
     parameters:
       outcome: HOLD
       reason: dispute_unverified
-      restricts: [file_lawsuit]
+      hold: dispute
 
   - rule_key: intake.media_required
     description: Suit cannot be filed until account media has been received.
@@ -89,7 +90,7 @@ rules:
     parameters:
       outcome: HOLD
       reason: media_not_received
-      restricts: [file_lawsuit]
+      hold: media_missing
 
   # ------------------------------------------------------------ communication restrictions
   - rule_key: intake.cease_communication
@@ -98,7 +99,7 @@ rules:
     parameters:
       outcome: FLAG
       reason: cease_communication
-      restricts: [call, text, email]
+      hold: cease_and_desist
 
   - rule_key: intake.represented_by_counsel
     description: Consumer represented by counsel; contact counsel only.
@@ -106,7 +107,7 @@ rules:
     parameters:
       outcome: FLAG
       reason: represented_by_counsel
-      restricts: [contact_consumer]
+      hold: represented_by_attorney
 
   # ------------------------------------------------------------ case lifecycle (workflow_definitions/)
   # Referenced by key from the workflow definition. Timings marked `needs_attorney_confirmation`

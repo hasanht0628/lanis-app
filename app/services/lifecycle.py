@@ -446,6 +446,19 @@ async def open_hold(db: Database, params: OpenHoldInput) -> HoldRef:
     return HoldRef(id=hold.id, hold_type=hold.hold_type)
 
 
+async def active_holds(db: Database, case_id: UUID) -> list[HoldRef]:
+    """The case's active holds, oldest first."""
+    async with db.session() as session:
+        holds = (
+            await session.scalars(
+                select(CaseHold)
+                .where(CaseHold.case_id == case_id, CaseHold.status == "active")
+                .order_by(CaseHold.opened_at, CaseHold.id)
+            )
+        ).all()
+    return [HoldRef(id=h.id, hold_type=h.hold_type) for h in holds]
+
+
 async def release_hold(db: Database, params: ReleaseHoldRequest) -> HoldReleased:
     async with db.session() as session:
         hold = await session.scalar(

@@ -110,6 +110,10 @@ class LifecycleActivities:
     async def open_hold(self, params: OpenHoldInput) -> HoldRef:
         return await lifecycle.open_hold(self._db, params)
 
+    @activity.defn(name="lifecycle.active_holds")
+    async def active_holds(self, case_id: UUID) -> list[HoldRef]:
+        return await lifecycle.active_holds(self._db, case_id)
+
     @activity.defn(name="lifecycle.release_hold")
     async def release_hold(self, params: ReleaseHoldRequest) -> HoldReleased:
         return await lifecycle.release_hold(self._db, params)
@@ -155,6 +159,7 @@ class LifecycleActivities:
             self.withdraw_approval,
             self.record_decision,
             self.open_hold,
+            self.active_holds,
             self.release_hold,
             self.escalate,
             self.record_resume,

@@ -17,11 +17,10 @@ from pydantic import SecretStr
 from app.core.config import DatabaseSettings, LlmSettings
 from app.core.pii import PiiCipher
 from app.db.session import Database
-from app.rules.repository import read_rule_file, sync_rules
 from app.services.intake import IntakeReport, run_intake
 from tests.support.fake_extractor import fake_extractor_model
+from tests.support.firm_config import load_firm_config
 from tests.support.intake_expectations import PLACEMENT_FILE, score
-from tests.support.intake_fixtures import RULES_FILE
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -44,9 +43,7 @@ async def intake_run(scratch: ScratchDatabases) -> AsyncIterator[dict[str, Any]]
     seeded = await asyncio.to_thread(run_script, name, "scripts/seed.py")
     assert seeded.returncode == 0, seeded.stderr
     db = Database(DatabaseSettings(url=SecretStr(app_sqlalchemy_url(name))))
-    async with db.session() as session:
-        await sync_rules(session, read_rule_file(RULES_FILE), source="test")
-        await session.commit()
+    await load_firm_config(db)
     report = await run_intake(
         db, client_code="NPF", path=PLACEMENT_FILE, llm=LLM, pii_key=PII_KEY,
         model=fake_extractor_model(),
@@ -98,13 +95,18 @@ async def test_holds_and_decision_events(intake_run: dict[str, Any]) -> None:
         r["case_number"]: (r["hold_type"], list(r["restricted_capabilities"]), r["status"])
         for r in holds
     }
+    # Intake opens the lifecycle map's hold types; what they block comes from the workflow
+    # definition (set to the test file's expectations).
     assert by_case["NPF-003848386"] == (
-        "cease_communication",
+        "cease_and_desist",
         ["call", "text", "email"],
         "intake_review",
     )
-    assert by_case["NPF-004228115"] == ("scra_active_duty", ["default_judgment"], "paused")
-    assert by_case["NPF-003375429"][0] == "deceased_route_probate"
+    assert by_case["NPF-004228115"] == ("active_duty", ["default_judgment"], "paused")
+    assert by_case["NPF-003375429"][0] == "deceased"
+    assert by_case["NPF-000508218"][:2] == ("dispute", ["file_lawsuit", "default_judgment"])
+    assert by_case["NPF-002714842"][:2] == ("media_missing", ["file_lawsuit"])
+    assert by_case["NPF-001697483"][:2] == ("represented_by_attorney", ["contact_consumer"])
 
     event = await fetch(
         name,

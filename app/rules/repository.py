@@ -53,8 +53,10 @@ class Rule:
         return str(self.parameters["reason"])
 
     @property
-    def restricts(self) -> list[str]:
-        return list(self.parameters.get("restricts", []))
+    def hold(self) -> str | None:
+        """The lifecycle hold type an intake rule opens (its effects live in the workflow)."""
+        value = self.parameters.get("hold")
+        return str(value) if value else None
 
 
 @dataclass(frozen=True)

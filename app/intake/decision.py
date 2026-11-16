@@ -33,8 +33,9 @@ class Decision:
         return [f.code for f in self.findings]
 
     @property
-    def restrictions(self) -> list[Finding]:
-        return [f for f in self.findings if f.restricts]
+    def holds(self) -> list[Finding]:
+        """Findings that open a case hold (the hold type is a lifecycle hold type)."""
+        return [f for f in self.findings if f.hold]
 
 
 def _rule_finding(rule: Rule, detail: str, lines: list[int] | tuple[int, ...] = ()) -> Finding:
@@ -44,7 +45,7 @@ def _rule_finding(rule: Rule, detail: str, lines: list[int] | tuple[int, ...] = 
         detail=detail,
         source=f"rule:{rule.ref}",
         lines=tuple(lines),
-        restricts=tuple(rule.restricts),
+        hold=rule.hold,
     )
 
 

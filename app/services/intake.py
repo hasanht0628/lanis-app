@@ -62,6 +62,8 @@ from app.db.session import Database
 from app.intake.checks import Finding, check_placement
 from app.intake.decision import Decision, decide
 from app.intake.ygc import Layout, NoteLine, Placement, parse_ygc, placement_from_records
+from app.lifecycle.definition import HoldType, WorkflowSpec
+from app.lifecycle.repository import definition_in_force, workflow_key_for
 from app.rules.repository import load_rule_set
 from app.workflows.contracts.intake import (
     BatchInfo,
@@ -454,7 +456,7 @@ def _finding_json(f: Finding) -> dict[str, Any]:
         "detail": f.detail,
         "source": f.source,
         "lines": list(f.lines),
-        "restricts": list(f.restricts),
+        "hold": f.hold,
     }
 
 
@@ -489,7 +491,7 @@ async def _persist(
                     "detail": f"{case_number} exists.",
                     "source": "check:already_on_file",
                     "lines": [],
-                    "restricts": [],
+                    "hold": None,
                 }
             )
         elif outcome != "REJECT" and placement.account and placement.consumer:
@@ -599,16 +601,31 @@ async def _create_case(
     )
     session.add(case)
     await session.flush()
-    for finding in decision.restrictions:
-        session.add(
-            CaseHold(
-                case_id=case.id,
-                hold_type=finding.code,
-                reason=finding.detail,
-                restricted_capabilities=list(finding.restricts),
+    if decision.holds:
+        # What a hold blocks is defined once, in the client's workflow definition.
+        hold_types = await _lifecycle_hold_types(session, client)
+        for finding in decision.holds:
+            assert finding.hold is not None
+            spec = hold_types.get(finding.hold)
+            if spec is None:
+                raise ConfigurationError(
+                    f"Hold type {finding.hold!r} (from {finding.source}) is not defined in the "
+                    "client's workflow definition"
+                )
+            session.add(
+                CaseHold(
+                    case_id=case.id,
+                    hold_type=finding.hold,
+                    reason=f"{spec.title}: {finding.detail}"[:2000],
+                    restricted_capabilities=list(spec.restricts),
+                )
             )
-        )
     return case.id
+
+
+async def _lifecycle_hold_types(session: AsyncSession, client: Client) -> dict[str, HoldType]:
+    row = await definition_in_force(session, workflow_key_for(client, None), client.id)
+    return dict(WorkflowSpec.model_validate(row.definition).holds)
 
 
 # ---------------------------------------------------------------- direct (non-durable) path

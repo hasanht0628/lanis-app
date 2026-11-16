@@ -205,11 +205,15 @@ reachable and every referenced rule/agent/vendor exists.
 | action | deterministic internal action | release a hold after an approved review |
 | wait | durable timer from a firm rule → `case_deadlines` | 45 days from notice mailed to suit eligibility |
 
-**Holds** can open at any stage - from a step (scrub match) or a reported event (dispute, cease
-and desist, bankruptcy, death, active duty, hardship, recall, complaint, fraud...). A hold blocks
-the capabilities it lists: a step needing one **waits** until a permitted role releases the hold.
-A hold with `on_open` (e.g. bankruptcy → closing review) interrupts the current step and routes
-the case. **Gate:** before a step runs, `can_act` checks active holds AND sign-off rules
+**Holds** can open at any stage - at intake (intake rules name a hold type), from a step (scrub
+match) or from a reported event (dispute, cease and desist, bankruptcy, death, active duty,
+hardship, recall, complaint, fraud...). There is ONE set of hold types, defined in the workflow
+YAML: what each blocks, who may release it, where it routes the case. A hold blocks the
+capabilities it lists: a step needing one **waits** until a permitted role releases the hold. A
+hold with `on_open` (e.g. bankruptcy → closing review, deceased → a person) routes the case -
+immediately if it was opened at intake. Where the client's test cases
+(`docs/case file/NPF_test_cases.csv`) and the lifecycle map differ, the test cases win; the 22
+cases are verified end to end (intake → lifecycle) by a test. **Gate:** before a step runs, `can_act` checks active holds AND sign-off rules
 (`lifecycle.signoff.*`): no validation notice without an approved attorney pre-demand review,
 whatever the YAML says. **Escalation:** an unhandled failure, a missing sign-off or a loop
 (`max_visits`) stops the case and waits for an attorney/reviewer to `resume` it.

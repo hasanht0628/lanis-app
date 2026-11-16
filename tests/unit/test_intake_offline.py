@@ -134,16 +134,19 @@ def test_failed_extraction_never_accepts() -> None:
 
 
 @pytest.mark.parametrize(
-    ("case_id", "restricts"),
+    ("case_id", "hold"),
     [
-        ("003848386", ["call", "text", "email"]),
-        ("004228115", ["default_judgment"]),
-        ("001697483", ["contact_consumer"]),
+        ("003848386", "cease_and_desist"),
+        ("004228115", "active_duty"),
+        ("001697483", "represented_by_attorney"),
+        ("003375429", "deceased"),
+        ("000508218", "dispute"),
+        ("002714842", "media_missing"),
     ],
 )
-def test_restrictions_come_from_rules(case_id: str, restricts: list[str]) -> None:
+def test_holds_come_from_rules_as_lifecycle_hold_types(case_id: str, hold: str) -> None:
     decision = decide_all()[case_id]
-    assert [list(f.restricts) for f in decision.restrictions] == [restricts]
+    assert [f.hold for f in decision.holds] == [hold]
 
 
 # ---------------------------------------------------------------- flat model output -> facts

@@ -20,12 +20,11 @@ from app.db.session import Database
 from app.orchestration.client import connect_temporal
 from app.orchestration.registry import bound_activities
 from app.orchestration.worker import build_worker
-from app.rules.repository import read_rule_file, sync_rules
 from app.workflows.contracts.intake import IntakeInput
 from app.workflows.intake import PlacementIntakeWorkflow
 from tests.support.durable import outcomes_by_case, subset_file
+from tests.support.firm_config import load_firm_config
 from tests.support.intake_expectations import load_expectations, score
-from tests.support.intake_fixtures import RULES_FILE
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_sqlalchemy_url,
@@ -55,9 +54,7 @@ async def test_durable_intake_matches_the_22_expected_outcomes(
     expectations = load_expectations()
     path = subset_file(tmp_path, {e.case_id for e in expectations})
     try:
-        async with db.session() as session:
-            await sync_rules(session, read_rule_file(RULES_FILE), source="eval")
-            await session.commit()
+        await load_firm_config(db, source="eval")
         warm_up(settings.llm)
         client = await connect_temporal(settings.temporal)
         task_queue = f"eval-{uuid4().hex[:8]}"
