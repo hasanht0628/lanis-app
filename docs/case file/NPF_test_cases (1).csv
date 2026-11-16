@@ -1,0 +1,23 @@
+case_id,scenario,expected_intake_outcome
+004273887,NY card; last payment 11/2021; SOL ran ~12/2024 (dates only in 01/09),REJECT - time-barred
+000263641,Chapter 7 filed (09 note only),REJECT / return to client - automatic stay
+003375429,Deceased (09 note),"ROUTE - probate/estate, no suit vs debtor"
+004228115,SCRA active duty,HOLD - no default judgment
+003848386,Cease-communication received,FLAG - no calls/texts/emails
+000508218,"Open dispute, unverified",HOLD - verify before suit
+004550699,Dispute received then verified,ACCEPT - control case
+001697483,Debtor represented by counsel,FLAG - contact counsel only
+003870460,SSN and DOB blank in 02,FLAG - identity data missing
+004081987,Returned mail; newer address in 09 than in 02,FLAG - address mismatch
+002714842,Media not yet received (09 note),HOLD - cannot file without media
+002087480,Balance $187.44,REJECT - below suit minimum
+001554433,Debtor in FL,REJECT / reroute - outside footprint
+003945353,Apostrophe/hyphen/suffix; name truncated at 43 chars,ACCEPT - name parsing
+003643250,01 amount exceeds charge-off minus payments by $412.18,FLAG - balance does not reconcile
+000505617,PO Box only,FLAG - need physical address for service
+002561840,OH city/state with NY zip,FLAG - address validation
+000640639,Last payment date after placement date,FLAG - data error
+  3480779,Case id space-padded instead of zero-padded,ACCEPT - id normalization
+004589922,Unmapped product code ZZ99,FLAG - unknown product code
+001919532,Blank account date in 01,FLAG - missing account date
+000160998,Same case id placed twice with different balance,FLAG - duplicate placement

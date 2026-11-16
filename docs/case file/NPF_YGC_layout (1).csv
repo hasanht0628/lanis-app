@@ -1,0 +1,30 @@
+record,slice,field,notes
+ALL,0:2,Record type,01 account / 02 consumer / 09 note
+ALL,2:11,Case id,"9 chars, zero-padded"
+ALL,11:47,Padding,
+ALL,47:53,Officer code,"left-justified, 6"
+ALL,53:57,Padding,
+ALL,57:61,Product code,CARD / RETL / LOAN / AUTO
+01,61:67,Padding,
+01,67:75,Account date,YYYYMMDD (charge-off date)
+01,75:94,Padding,
+01,94:110,Debt amount,"left-justified, e.g. 3618.55"
+01,110:200,Padding,
+01,200:260,Plaintiff,creditor name
+02,61:67,Padding,
+02,67:110,Name,LAST/FIRST MI
+02,110:160,Address,street + unit
+02,160:164,Padding,
+02,164:200,City / state,
+02,200:215,Padding,
+02,215:224,ZIP,5 or 9 digits
+02,224:228,Padding,
+02,228:242,Phone,(718) 555-0186
+02,242:256,Padding,
+02,256:267,SSN,999-99-9999
+02,267:281,Padding,
+02,281:291,DOB,YYYY-MM-DD
+09,61:67,Padding,
+09,67:75,Note date,YYYYMMDD or blank
+09,75:83,Padding,
+09,83:,Note text,"free text, variable length"
