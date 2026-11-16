@@ -39,3 +39,13 @@ def test_sensitive_keys_are_masked_recursively() -> None:
     assert out["db_password"] == REDACTED
     assert out["case_id"] == "c-1"
     assert out["event"] == "consumer.loaded"
+
+
+def test_token_counts_stay_visible_but_tokens_do_not() -> None:
+    redacted = redact(
+        {"input_tokens": 2329, "output_tokens": 2202, "access_token": "abc", "refresh_tokens": "x"}
+    )
+    assert redacted["input_tokens"] == 2329
+    assert redacted["output_tokens"] == 2202
+    assert redacted["access_token"] == REDACTED
+    assert redacted["refresh_tokens"] == REDACTED  # a string, so still treated as a secret

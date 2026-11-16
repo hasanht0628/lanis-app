@@ -60,6 +60,11 @@ def is_sensitive_key(key: str) -> bool:
     return lowered in _SENSITIVE_KEYS or any(f in lowered for f in _SENSITIVE_KEY_FRAGMENTS)
 
 
+def _is_token_count(key: str, value: Any) -> bool:
+    """LLM usage metrics (`input_tokens=2329`) are numbers, not credentials - keep them visible."""
+    return key.lower().endswith("_tokens") and type(value) is int
+
+
 def redact_text(text: str) -> str:
     text = _URL_PASSWORD_RE.sub(rf"\1{REDACTED}\3", text)
     text = _LONG_NUMBER_RE.sub(r"[REDACTED-NUMBER-****\1]", text)
@@ -72,7 +77,11 @@ def redact(value: Any) -> Any:
         return redact_text(value)
     if isinstance(value, Mapping):
         return {
-            k: (REDACTED if isinstance(k, str) and is_sensitive_key(k) else redact(v))
+            k: (
+                REDACTED
+                if isinstance(k, str) and is_sensitive_key(k) and not _is_token_count(k, v)
+                else redact(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, list | tuple | set | frozenset):

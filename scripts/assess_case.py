@@ -64,7 +64,7 @@ def show(result: AssessmentResult) -> None:
 
 async def main(ref: str) -> int:
     settings = get_settings()
-    configure_logging(settings)
+    configure_logging(settings.logging)
     if not settings.is_local:
         print("Refusing to run: local/test environments only.", file=sys.stderr)
         return 1
