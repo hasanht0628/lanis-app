@@ -48,17 +48,20 @@ else
     sed -i.bak "s/__${var}__/$(openssl rand -hex 16)/g" .env
   done
   sed -i.bak "s|__PII_ENCRYPTION_KEY__|$(openssl rand -base64 32)|g" .env
+  sed -i.bak "s|__TEMPORAL_PAYLOAD_ENCRYPTION_KEY__|$(openssl rand -base64 32)|g" .env
   rm -f .env.bak
   chmod 600 .env
   ok "Created .env with random development passwords"
 fi
-# Older .env files predate the SSN encryption key: add one (never overwrite an existing key).
-if ! grep -qE '^PII_ENCRYPTION_KEY=.+' .env; then
-  grep -v '^PII_ENCRYPTION_KEY=' .env > .env.tmp && mv .env.tmp .env
-  echo "PII_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> .env
-  chmod 600 .env
-  ok "Added PII_ENCRYPTION_KEY to .env"
-fi
+# Older .env files predate the encryption keys: add any missing one (never overwrite a key).
+for key_var in PII_ENCRYPTION_KEY TEMPORAL_PAYLOAD_ENCRYPTION_KEY; do
+  if ! grep -qE "^${key_var}=.+" .env; then
+    grep -v "^${key_var}=" .env > .env.tmp && mv .env.tmp .env
+    echo "${key_var}=$(openssl rand -base64 32)" >> .env
+    chmod 600 .env
+    ok "Added ${key_var} to .env"
+  fi
+done
 
 # ------------------------------------------------------------------------------------------
 step "3/6 Python dependencies"

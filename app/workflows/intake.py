@@ -21,6 +21,7 @@ from pydantic_ai.durable_exec.temporal import PydanticAIWorkflow
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ChildWorkflowError
+from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
     from pydantic_ai.exceptions import AgentRunError
@@ -73,10 +74,13 @@ class PlacementWorkflow(PydanticAIWorkflow):
         result = notes.decided or await self._extract_and_decide(params, notes)
 
         if params.assess and result.case_created and result.case_id is not None:
-            await workflow.execute_child_workflow(
+            # Started, not awaited: an assessment may wait days for a reviewer. ABANDON keeps it
+            # running independently when this placement workflow completes.
+            await workflow.start_child_workflow(
                 CaseAssessmentWorkflow.run,
                 AssessCaseInput(case_id=result.case_id),
                 id=assessment_workflow_id(result.case_id),
+                parent_close_policy=ParentClosePolicy.ABANDON,
             )
         return result
 

@@ -36,6 +36,8 @@ class Rule:
     parameters: dict[str, Any]
     jurisdiction: str | None = None
     client_id: UUID | None = None
+    enforcement_type: str = ""
+    capability: str = ""
 
     @property
     def ref(self) -> str:
@@ -88,6 +90,8 @@ async def load_rule_set(session: AsyncSession, *, at: datetime | None = None) ->
             parameters=row.parameters,
             jurisdiction=row.jurisdiction,
             client_id=row.client_id,
+            enforcement_type=row.enforcement_type,
+            capability=row.capability,
         )
         for row in rows
     }
@@ -101,10 +105,23 @@ def read_rule_file(path: Path) -> list[dict[str, Any]]:
     if len(keys) != len(set(keys)):
         raise ValueError(f"{path}: duplicate rule_key")
     for r in rules:
-        outcome = r.get("parameters", {}).get("outcome")
-        if outcome not in ENFORCEMENT_FOR_OUTCOME:
-            raise ValueError(f"{path}: {r['rule_key']} has invalid outcome {outcome!r}")
+        enforcement_type_of(r)  # validates
     return rules
+
+
+ENFORCEMENT_TYPES = {"deny", "require_approval", "require_evidence", "deadline_check"}
+
+
+def enforcement_type_of(spec: dict[str, Any]) -> str:
+    """Explicit `enforcement_type`, or derived from an intake rule's `parameters.outcome`."""
+    if "enforcement_type" in spec:
+        if spec["enforcement_type"] not in ENFORCEMENT_TYPES:
+            raise ValueError(f"{spec['rule_key']}: invalid enforcement_type")
+        return str(spec["enforcement_type"])
+    outcome = spec.get("parameters", {}).get("outcome")
+    if outcome not in ENFORCEMENT_FOR_OUTCOME:
+        raise ValueError(f"{spec['rule_key']}: needs enforcement_type or a valid outcome")
+    return ENFORCEMENT_FOR_OUTCOME[outcome]
 
 
 @dataclass
@@ -137,7 +154,7 @@ async def sync_rules(
             "capability": spec["capability"],
             "parameters": spec["parameters"],
             "jurisdiction": spec.get("jurisdiction"),
-            "enforcement_type": ENFORCEMENT_FOR_OUTCOME[spec["parameters"]["outcome"]],
+            "enforcement_type": enforcement_type_of(spec),
         }
         existing = current.get(key)
         if existing is not None and all(getattr(existing, k) == v for k, v in desired.items()):

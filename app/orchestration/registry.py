@@ -37,6 +37,9 @@ def bound_activities(db: Database, settings: Settings) -> list[Callable[..., Any
         intake.decide_placement,
         intake.complete_batch,
         assessment.prepare,
-        assessment.record_success,
+        assessment.record_proposal,
         assessment.record_failure,
+        assessment.record_decision,
+        assessment.execute_action,
+        assessment.close_task,
     ]

@@ -9,7 +9,7 @@ from typing import Any
 
 from app.core.config import PROJECT_ROOT
 from app.intake.ygc import Layout
-from app.rules.repository import Rule, RuleSet, read_rule_file
+from app.rules.repository import Rule, RuleSet, enforcement_type_of, read_rule_file
 
 RULES_FILE = PROJECT_ROOT / "rules" / "baseline_rules.yaml"
 
@@ -38,6 +38,12 @@ def baseline_rules(overrides: dict[str, dict[str, Any]] | None = None) -> RuleSe
     for spec in read_rule_file(RULES_FILE):
         params = {**spec["parameters"], **(overrides or {}).get(spec["rule_key"], {})}
         rules[spec["rule_key"]] = Rule(
-            spec["rule_key"], 1, spec["description"], params, spec.get("jurisdiction")
+            spec["rule_key"],
+            1,
+            spec["description"],
+            params,
+            spec.get("jurisdiction"),
+            enforcement_type=enforcement_type_of(spec),
+            capability=spec["capability"],
         )
     return RuleSet(rules)

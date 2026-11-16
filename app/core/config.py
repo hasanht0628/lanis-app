@@ -66,6 +66,8 @@ class TemporalSettings(BaseSettings):
     tls_server_name: str | None = None
     # API-key auth (Temporal Cloud style). Implies TLS.
     api_key: SecretStr | None = None
+    # base64 of 32 random bytes: encrypts every payload Temporal stores (orchestration/codec.py).
+    payload_encryption_key: SecretStr | None = None
 
     @model_validator(mode="after")
     def _client_cert_and_key_together(self) -> TemporalSettings:

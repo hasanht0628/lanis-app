@@ -19,6 +19,7 @@ import structlog
 from temporalio.client import Client
 from temporalio.worker import Worker
 
+from app.agents.case_assessment.tools import set_tool_database
 from app.agents.models import warm_up
 from app.core.config import get_settings
 from app.core.errors import ConfigurationError
@@ -82,6 +83,7 @@ async def run_worker() -> None:
         log.warning("worker.llm_not_configured", detail=str(exc), hint="Agent workflows will fail.")
 
     db = Database(settings.database)
+    set_tool_database(db)  # agent tools run as activities in this process
     worker = build_worker(
         client,
         task_queue=settings.temporal.task_queue,

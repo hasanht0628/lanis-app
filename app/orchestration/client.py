@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
+from pydantic_ai.durable_exec.temporal import PydanticAIPayloadConverter, PydanticAIPlugin
 from temporalio.client import Client, TLSConfig
+from temporalio.converter import DataConverter
 
 from app.core.config import TemporalSettings
+from app.core.errors import ConfigurationError
+from app.orchestration.codec import EncryptionCodec
 
 
 def _tls_config(settings: TemporalSettings) -> bool | TLSConfig:
@@ -27,17 +30,30 @@ def _tls_config(settings: TemporalSettings) -> bool | TLSConfig:
     )
 
 
+def build_data_converter(settings: TemporalSettings) -> DataConverter:
+    """Pydantic payloads, encrypted by our codec before they reach Temporal."""
+    if settings.payload_encryption_key is None:
+        raise ConfigurationError(
+            "TEMPORAL_PAYLOAD_ENCRYPTION_KEY is not set - run `make setup` to add one to .env"
+        )
+    return DataConverter(
+        payload_converter_class=PydanticAIPayloadConverter,
+        payload_codec=EncryptionCodec(settings.payload_encryption_key.get_secret_value()),
+    )
+
+
 async def connect_temporal(settings: TemporalSettings) -> Client:
     """Connect to Temporal.
 
-    PydanticAIPlugin supplies the Pydantic-aware data converter (all our payloads are Pydantic
-    models) and registers the activities of every durable agent used by a workflow.
+    Payloads are Pydantic models, encrypted with our key (see codec.py). PydanticAIPlugin keeps
+    that codec and registers the activities of every durable agent used by a workflow.
     """
     return await Client.connect(
         settings.address,
         namespace=settings.namespace,
         tls=_tls_config(settings),
         api_key=settings.api_key.get_secret_value() if settings.api_key else None,
+        data_converter=build_data_converter(settings),
         plugins=[PydanticAIPlugin()],
     )
 

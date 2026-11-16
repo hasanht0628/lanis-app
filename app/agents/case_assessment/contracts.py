@@ -1,14 +1,18 @@
 """Data contracts for the Case Assessment Agent.
 
-INPUT  (`CaseContext`): what Claude sees. Minimised: no SSN at all; account numbers and contact
-       details only as "on file / missing" flags or counts. Every record carries `table` + `id`
-       so it can be cited.
-OUTPUT (`CaseAssessment`): what Claude must return (validated against this schema). There are
-       deliberately no fields for deadlines, compliance decisions or legal advice.
+INPUT: only the assigned case id (`AssessmentDeps`). The agent reads the case through read-only
+       tools (tools.py) that return the records below - minimised: no SSN, account numbers and
+       contact details only as "on file / missing" flags or counts. Every record carries
+       `table` + `id` so it can be cited.
+OUTPUT (`CaseAssessment`): a cited assessment plus ONE `recommended_action` from a fixed list.
+       A recommendation is a proposal only: firm rules (policy_rules `agent_action.*`) decide
+       whether it needs approval and whether it may run. There are deliberately no fields for
+       deadlines, compliance decisions or legal advice.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
@@ -16,15 +20,37 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 CitableTable = Literal[
-    "cases", "accounts", "consumers", "clients", "documents", "case_holds", "compliance_checks"
+    "cases",
+    "accounts",
+    "consumers",
+    "clients",
+    "documents",
+    "case_holds",
+    "compliance_checks",
+    "case_events",
 ]
+
+RecommendedAction = Literal[
+    "request_compliance_review",
+    "request_human_review",
+    "place_on_hold",
+    "insufficient_information",
+]
+RECOMMENDED_ACTIONS: tuple[str, ...] = RecommendedAction.__args__  # type: ignore[attr-defined]
+
+
+@dataclass(frozen=True)
+class AssessmentDeps:
+    """Everything the agent is given: the one case it may read (the tools' access boundary)."""
+
+    case_id: UUID
 
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True)
 
 
-# ---------------------------------------------------------------- input
+# ---------------------------------------------------------------- tool results (records)
 
 
 class ClientRecord(_Frozen):
@@ -87,6 +113,7 @@ class HoldRecord(_Frozen):
     hold_type: str
     status: str
     reason: str | None
+    restricted_capabilities: list[str]
 
 
 class ComplianceCheckRecord(_Frozen):
@@ -98,34 +125,19 @@ class ComplianceCheckRecord(_Frozen):
     completed_at: datetime | None
 
 
-class CaseContext(_Frozen):
-    case: CaseRecord
-    client: ClientRecord
-    consumer: ConsumerRecord
-    account: AccountRecord
-    documents: list[DocumentRecord]
-    holds: list[HoldRecord]
-    compliance_checks: list[ComplianceCheckRecord]
-
-    def citable_refs(self) -> set[tuple[str, UUID]]:
-        """Every (table, id) the agent is allowed to cite."""
-        records = [
-            self.case,
-            self.client,
-            self.consumer,
-            self.account,
-            *self.documents,
-            *self.holds,
-            *self.compliance_checks,
-        ]
-        return {(r.table, r.id) for r in records}
+class EventRecord(_Frozen):
+    table: Literal["case_events"] = "case_events"
+    id: UUID
+    event_type: str
+    actor_type: str
+    occurred_at: datetime
 
 
 # ---------------------------------------------------------------- output
 
 
 class RecordRef(BaseModel):
-    """A citation: must match a record in the CaseContext exactly."""
+    """A citation: must match a record one of the tools returned during this run."""
 
     table: CitableTable
     id: UUID
@@ -146,22 +158,21 @@ class DataQualityIssue(BaseModel):
     sources: list[RecordRef] = Field(min_length=1, description="Records showing the issue.")
 
 
-class SuggestedStep(BaseModel):
-    action: str = Field(description="A proposed next step for an attorney to review.")
-    rationale: str = Field(description="Why this step is suggested.")
-
-
 class CaseAssessment(BaseModel):
     summary: str = Field(description="A short factual overview of the case.")
     key_facts: list[CitedFact]
     missing_information: list[MissingInformation]
     data_quality_issues: list[DataQualityIssue]
-    suggested_next_steps: list[SuggestedStep]
     open_questions: list[str] = Field(
         description="Questions for the attorney, including anything outside the agent's scope."
     )
     confidence: Literal["low", "medium", "high"] = Field(
         description="How complete and consistent the records are."
+    )
+    recommended_action: RecommendedAction = Field(description="The ONE next action you propose.")
+    action_reasoning: str = Field(description="Why this action, citing the records in words.")
+    hold_reason: str | None = Field(
+        description="Only for place_on_hold: why the case should not proceed for now."
     )
 
     def cited_refs(self) -> set[tuple[str, UUID]]:

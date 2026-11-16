@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules assess intake eval-intake smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents assess approvals decide intake eval-intake smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -38,12 +38,22 @@ assess: ## Durable case assessment via Temporal (needs `make worker`; calls Clau
 	@test -n "$(case)" || (echo "usage: make assess case=SYN-00002" && exit 2)
 	uv run python scripts/assess_case.py $(case)
 
+approvals: ## List pending approvals (dev tool; Phase 5 adds the authenticated API)
+	uv run python scripts/approvals.py list
+
+decide: ## Decide an approval, e.g. `make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."`
+	@test -n "$(approval)" -a -n "$(decision)" -a -n "$(reviewer)" || (echo 'usage: make decide approval=<id> decision=approve|reject|request_changes reviewer=<email> [notes="..."]' && exit 2)
+	uv run python scripts/approvals.py decide --approval "$(approval)" --decision "$(decision)" --reviewer "$(reviewer)" --notes "$(notes)"
+
 # ---------------------------------------------------------------- database
 migrate: ## Apply database migrations
 	uv run alembic upgrade head
 
 seed: ## Load synthetic dev data (idempotent; local/test only)
 	uv run python scripts/seed.py
+
+load-agents: ## Load agents/definitions.yaml (changed prompts -> new agent versions)
+	uv run python scripts/load_agents.py
 
 load-rules: ## Load rules/*.yaml into policy_rules (changed rules -> new versions)
 	uv run python scripts/load_rules.py

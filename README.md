@@ -17,9 +17,9 @@ later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2
 |---|---|---|
 | 1 - Platform | One-command local setup: Postgres, self-hosted Temporal, API, worker; durable demo workflow | `make smoke` |
 | 2 - Database | The 35-table V1.2 schema, migrations, DB-level guard rails, synthetic seed data | `make psql` |
-| 3 - Case Assessment Agent | Claude reviews one case and returns a cited, structured assessment, saved on the case | `make assess case=SYN-00002` |
+| 3 - Case Assessment Agent | Claude reads one case through read-only tools and recommends ONE action from a fixed list | `make assess case=SYN-00002` |
 | 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
-| 4 - Durable execution | Intake and assessment run as Temporal workflows: crash-safe, automatic retries, live progress, API endpoints | `make worker` + `make intake ...` |
+| 4 - Durable execution | Intake and assessment run as Temporal workflows (crash-safe, retries, encrypted payloads); a proposed action waits durably for a reviewer, then is re-checked and executed | `make worker` + `make assess` + `make decide` |
 
 Next: human approvals (5), Langfuse tracing (6). Later: client/consumer memory layer, web UI, AWS.
 
@@ -138,8 +138,11 @@ and all 137 other placements accepted with no false flags.
 - **Retries:** every Claude call is a Temporal activity with up to 5 attempts (2s → 60s
   backoff). Refusals / invalid output aren't retried - the placement is flagged
   `extraction_failed`, never accepted.
-- **Agents** use PydanticAI's `TemporalDurability`; the model is resolved on the worker from
-  `LLM_*` settings. Never rename a deployed agent or workflow (names are in Temporal history);
+- **Encrypted:** every payload Temporal stores (inputs, tool results, prompts, responses) is
+  AES-256-GCM ciphertext (`TEMPORAL_PAYLOAD_ENCRYPTION_KEY`, created by `make setup`). Temporal's
+  UI shows encrypted payloads; workflow ids stay readable, so they never contain consumer data.
+- **Agents** use PydanticAI's `TemporalDurability` (model requests and tool calls are
+  activities); the model is resolved on the worker from `LLM_*` settings. Never rename a deployed agent or workflow (names are in Temporal history);
   change workflow code compatibly (`workflow.patch`) once real workflows are in flight.
 - **API** (local only until authentication exists - Phase 5), after `make api`:
 
@@ -165,19 +168,38 @@ Current baseline (production baseline, 11 rules): footprint (FL excluded), suit 
 (**$250 placeholder**), NY limitations, fallback to the client's SOL calculation in other states,
 bankruptcy, deceased, SCRA, unverified dispute, media required, cease-communication, counsel.
 
-## Case Assessment Agent
+## Case Assessment Agent and approvals
 
-`make assess case=SYN-00002` loads one case read-only and sends Claude a minimised view (never
-the SSN; account numbers and contact details only as "on file / missing"; date of birth
-included). Claude returns a summary, cited facts, missing information, data-quality issues,
-suggested next steps and open questions - no deadlines, compliance decisions or legal advice.
-Every citation must match a record that was sent (one correction allowed, then the run fails).
-The result is saved as a `case_assessment.completed` case event, flagged `requires_attorney_review`.
+```bash
+make assess case=SYN-00002        # agent assesses + proposes; the workflow waits for a reviewer
+make approvals                    # list pending approvals
+make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
+#   decision: approve | reject | request_changes      (dev tool - Phase 5 adds the authed API)
+```
+
+1. The agent gets only the case id and reads the case through **read-only tools** (case,
+   client, account, consumer, holds, documents, compliance checks, events). No tool accepts an
+   id, so it can't read another case. Data is minimised (no SSN; account numbers / contact
+   details only as "on file / missing").
+2. It returns a cited assessment (every citation must be a record a tool returned) and ONE
+   **recommended action**: `request_compliance_review`, `request_human_review`, `place_on_hold`
+   or `insufficient_information`. No deadlines, compliance decisions or legal advice.
+3. The assessment is saved as a case event; the action becomes an **`agent_tasks`** row. Firm
+   rules (`agent_action.*` in `rules/baseline_rules.yaml`) decide if it needs approval and who
+   may decide; an action with no rule is **denied**.
+4. The workflow **waits durably** (no worker held, survives restarts). The decision arrives as a
+   Temporal Update and is saved to PostgreSQL (role-checked) before anything continues.
+5. **Approve** → re-check approval, rule and active holds, then carry out the action (create the
+   hold / compliance-check request). **Reject** → nothing happens. **Request changes** → the
+   agent re-runs with the reviewer's notes (max 2 rounds).
 
 ## Agents and models
 
-- Agents (`app/agents/`) have **no tools**: they cannot read or write anything beyond what they
-  are given. Prompts live in `agent_definitions` (versioned).
+- Agents (`app/agents/`) can't write anything: the Case Assessment Agent has read-only tools
+  scoped to its case; the Notes Extraction Agent has none.
+- **Prompts** are edited in [agents/definitions.yaml](agents/definitions.yaml), then
+  `make load-agents` (also run by `make seed`): a change becomes a new active version in
+  `agent_definitions`; old versions stay, so past runs point at the exact prompt they used.
 - Provider / model / effort are configuration: `LLM_PROVIDER`, `LLM_MODEL` (default
   `claude-opus-5-5`), `LLM_EFFORT` (default `medium`). Only `app/agents/models.py` knows providers.
 - Every run is an `agent_executions` row; results record the model, effort and token usage.
@@ -209,7 +231,7 @@ SELECT rule_key, version, status, parameters FROM policy_rules ORDER BY rule_key
 ```bash
 make up / down          # start / stop Postgres + Temporal (data kept); `colima stop` frees the VM
 make api / worker       # FastAPI on :8000 / Temporal worker
-make migrate | seed | load-rules
+make migrate | seed | load-rules | load-agents
 make reset-db           # recreate the app DB, migrate, seed, load rules (Temporal data kept)
 make reset-all          # wipe ALL local data and start fresh
 make test               # unit + workflow tests (no Docker, no API calls)
@@ -262,8 +284,8 @@ tests/               unit/, workflows/, integration/ (live_llm tests run only on
 
 - Synthetic data only until production controls are validated. Claude is called directly via
   the Anthropic API during development; production consumer data goes through Bedrock.
-- Temporal is self-hosted, so workflow history (which includes agent prompts and responses with
-  consumer details, never SSNs) stays inside our own infrastructure - see decision #31.
+- Temporal payloads are encrypted with our own key (decision #35): Temporal's server, database and
+  UI only see ciphertext. Workflow ids are readable - never put consumer data in them.
 - `.env` is git-ignored; all service ports bind to `127.0.0.1`.
 - Logs are redacted (SSNs, long account numbers, credentials) - log IDs, never consumer data.
   Prompts and model outputs are not logged.
@@ -280,6 +302,8 @@ tests/               unit/, workflows/, integration/ (live_llm tests run only on
   `~/.colima/default/colima.yaml` and `colima restart`.
 - **`docker: 'compose' is not a docker command`** → see the `cliPluginsExtraDirs` note above.
 - **`ANTHROPIC_API_KEY is not set`** → add it to `.env` (step 3).
-- **`PII_ENCRYPTION_KEY is not set`** → re-run `make setup` (it adds one to an existing `.env`).
+- **`PII_ENCRYPTION_KEY` / `TEMPORAL_PAYLOAD_ENCRYPTION_KEY is not set`** → re-run `make setup`
+  (it adds missing keys to an existing `.env`). Back both up: without them, stored SSNs and old
+  Temporal histories can't be read.
 - **Port already in use** → change `POSTGRES_PORT` / `TEMPORAL_UI_PORT` in `.env`.
 - **A one-off container failed** (`temporal-schema`, `temporal-namespace`) → `make logs s=<name>`.

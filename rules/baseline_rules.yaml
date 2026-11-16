@@ -107,3 +107,30 @@ rules:
       outcome: FLAG
       reason: represented_by_counsel
       restricts: [contact_consumer]
+
+  # ------------------------------------------------------------ agent actions (proposals)
+  # What an agent may PROPOSE and what must happen before it is executed. An action without a
+  # rule here is denied. `approver_roles`: users.roles allowed to decide (the approvals trigger
+  # enforces the same roles). Execution is re-checked against active case holds that restrict
+  # the action's `capability`.
+  - rule_key: agent_action.place_on_hold
+    description: An agent may propose placing a case on hold; a reviewer or attorney must approve.
+    capability: place_on_hold
+    enforcement_type: require_approval
+    parameters:
+      approver_roles: [attorney, reviewer]
+      hold_restricts: [file_lawsuit, contact_consumer, default_judgment]
+
+  - rule_key: agent_action.request_compliance_review
+    description: An agent may propose a compliance review; a reviewer or attorney must approve.
+    capability: request_compliance_review
+    enforcement_type: require_approval
+    parameters:
+      approver_roles: [attorney, reviewer]
+
+  - rule_key: agent_action.request_human_review
+    description: An agent may ask for a human review of the case; the approval is the review.
+    capability: request_human_review
+    enforcement_type: require_approval
+    parameters:
+      approver_roles: [attorney, reviewer]

@@ -1,30 +1,26 @@
-"""Case Assessment Agent with fake models - no database, no API calls."""
+"""Case Assessment Agent pieces that need no database or API."""
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from pydantic_ai.exceptions import (
     ContentFilterError,
     ModelAPIError,
     ModelHTTPError,
     UnexpectedModelBehavior,
 )
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.anthropic import AnthropicModel
 
-from app.agents.case_assessment.agent import (
-    AssessmentDeps,
-    build_user_prompt,
-    case_assessment_agent,
-)
+from app.agents.case_assessment.agent import build_instructions, case_read_tools, retrieved_refs
 from app.agents.case_assessment.contracts import (
-    AccountRecord,
-    CaseContext,
+    RECOMMENDED_ACTIONS,
+    CaseAssessment,
     CaseRecord,
-    ClientRecord,
-    ConsumerRecord,
+    HoldRecord,
 )
 from app.agents.models import build_model, build_model_settings, describe_model
 from app.core.config import LlmSettings
@@ -34,87 +30,55 @@ from app.services.case_assessment import (
     AssessmentUnavailableError,
     _classify,
 )
-from tests.support.fake_llm import assessment_json, fake_model
 
 
-def make_context() -> CaseContext:
-    return CaseContext(
-        case=CaseRecord(
-            id=uuid4(),
-            case_number="T-1",
-            lifecycle_stage="intake",
-            status="intake_review",
-            opened_at=datetime(2026, 1, 1, tzinfo=UTC),
-            closed_at=None,
-            closure_reason=None,
-        ),
-        client=ClientRecord(id=uuid4(), name="Client", client_type="debt_buyer"),
-        consumer=ConsumerRecord(
-            id=uuid4(),
-            legal_name="Test Consumer",
-            date_of_birth=date(1980, 3, 14),
-            ssn_on_file=False,
-            email_count=1,
-            phone_count=1,
-            address_count=0,
-            identity_review_status="unverified",
-        ),
-        account=AccountRecord(
-            id=uuid4(),
-            external_account_id_on_file=True,
-            original_ygc_case_id_on_file=False,
-            product_code="credit_card",
-            creditor_name="Creditor",
-            charge_off_date=None,
-            opening_balance="100.00",
-            current_balance="100.00",
-            currency="USD",
-            balance_verified_at=None,
-            data_quality_status="pending",
-        ),
-        documents=[],
-        holds=[],
-        compliance_checks=[],
+def test_recommended_action_is_a_fixed_list() -> None:
+    assert RECOMMENDED_ACTIONS == (
+        "request_compliance_review",
+        "request_human_review",
+        "place_on_hold",
+        "insufficient_information",
     )
+    base = {
+        "summary": "s", "key_facts": [], "missing_information": [], "data_quality_issues": [],
+        "open_questions": [], "confidence": "low", "action_reasoning": "r", "hold_reason": None,
+    }  # fmt: skip
+    CaseAssessment.model_validate({**base, "recommended_action": "place_on_hold"})
+    with pytest.raises(ValidationError):
+        CaseAssessment.model_validate({**base, "recommended_action": "file_lawsuit"})
 
 
-async def run(context: CaseContext, model: object):  # type: ignore[no-untyped-def]
-    return await case_assessment_agent.run(
-        build_user_prompt(context),
-        deps=AssessmentDeps(context=context),
-        model=model,  # type: ignore[arg-type]
-        instructions="Assess the case.",
+def test_tools_are_read_only_and_take_no_case_id() -> None:
+    assert set(case_read_tools.tools) == {
+        "get_case", "get_client", "get_account", "get_consumer", "get_case_holds",
+        "get_documents", "get_compliance_checks", "get_case_events",
+    }  # fmt: skip
+    for name, tool in case_read_tools.tools.items():
+        params = tool.function_schema.json_schema.get("properties", {})
+        assert "case_id" not in params, f"{name} must not accept a case id (access boundary)"
+
+
+def test_citable_records_come_only_from_tool_returns() -> None:
+    case_id, hold_id = uuid4(), uuid4()
+    case = CaseRecord(
+        id=case_id, case_number="T-1", lifecycle_stage="intake", status="active",
+        opened_at="2026-01-01T00:00:00Z", closed_at=None, closure_reason=None,
+    )  # fmt: skip
+    hold = HoldRecord(
+        id=hold_id, hold_type="h", status="active", reason=None, restricted_capabilities=[]
     )
+    messages = [
+        ModelRequest(parts=[ToolReturnPart(tool_name="get_case", content=case, tool_call_id="1")]),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="get_case_holds", content=[hold], tool_call_id="2")]
+        ),
+    ]
+    assert retrieved_refs(messages) == {("cases", case_id), ("case_holds", hold_id)}
 
 
-async def test_valid_cited_assessment_is_accepted() -> None:
-    model, calls = fake_model()
-    result = await run(make_context(), model)
-    assert result.output.confidence == "medium"
-    assert calls["n"] == 1
-
-
-async def test_bad_citation_gets_one_correction() -> None:
-    model, calls = fake_model(lambda n, records: assessment_json(records, cite_unknown=n == 1))
-    context = make_context()
-    result = await run(context, model)
-    assert calls["n"] == 2  # first answer rejected by the citation guard, second accepted
-    assert result.output.cited_refs() <= context.citable_refs()
-
-
-async def test_persistent_bad_citations_fail_the_run() -> None:
-    model, calls = fake_model(lambda _n, records: assessment_json(records, cite_unknown=True))
-    with pytest.raises(UnexpectedModelBehavior):
-        await run(make_context(), model)
-    assert calls["n"] == 2  # original + one retry, then give up
-
-
-def test_context_sent_to_the_model_is_minimised() -> None:
-    prompt = build_user_prompt(make_context())
-    for forbidden in ("encrypted_ssn", 'external_account_id":', "contact_data"):
-        assert forbidden not in prompt
-    assert '"ssn_on_file": false' in prompt
-    assert '"date_of_birth": "1980-03-14"' in prompt
+def test_reviewer_feedback_is_added_to_the_instructions() -> None:
+    assert build_instructions("PROMPT", None) == "PROMPT"
+    assert "Please check the balance" in build_instructions("PROMPT", "Please check the balance")
 
 
 def test_model_factory_needs_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,11 +94,10 @@ def test_model_factory_builds_configured_claude_model(monkeypatch: pytest.Monkey
     assert isinstance(model, AnthropicModel)
     assert model.model_name == "claude-opus-5-5"
     assert build_model_settings(settings)["anthropic_effort"] == "medium"  # type: ignore[typeddict-item]
+    assert build_model_settings(settings, durable=True)["max_retries"] == 0  # Temporal retries
     assert describe_model(settings) == {
-        "provider": "anthropic",
-        "model": "claude-opus-5-5",
-        "effort": "medium",
-    }
+        "provider": "anthropic", "model": "claude-opus-5-5", "effort": "medium"
+    }  # fmt: skip
     assert "sk-ant" not in repr(settings)
 
 

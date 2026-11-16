@@ -13,9 +13,12 @@ import asyncpg
 import pytest
 from pydantic import SecretStr
 
+from app.agents.case_assessment.contracts import RECOMMENDED_ACTIONS
 from app.core.config import DatabaseSettings, get_settings
 from app.db.session import Database
+from app.rules.repository import read_rule_file, sync_rules
 from app.services.case_assessment import assess_case
+from tests.support.intake_fixtures import RULES_FILE
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -40,12 +43,22 @@ async def test_real_model_produces_a_valid_saved_assessment(scratch: ScratchData
     conn = await asyncpg.connect(app_dsn(name))
     db = Database(DatabaseSettings(url=SecretStr(app_sqlalchemy_url(name))))
     try:
+        async with db.session() as session:
+            await sync_rules(session, read_rule_file(RULES_FILE), source="live")
+            await session.commit()
         target = await conn.fetchval("SELECT id FROM cases WHERE case_number = 'SYN-00002'")
         result = await assess_case(db, target, llm=llm)
 
         # The citation guard guarantees this; assert it anyway on real output.
         assert result.assessment.key_facts, "expected at least one cited fact"
         assert result.assessment.summary
+        assert result.assessment.recommended_action in RECOMMENDED_ACTIONS
+        assert result.usage["requests"] >= 2, "expected tool calls before the answer"
+        assert result.proposal is not None
+        print(
+            f"\nrecommended: {result.assessment.recommended_action} "
+            f"(approval {result.proposal.approval_id})"
+        )
         payload = json.loads(
             await conn.fetchval(
                 "SELECT payload FROM case_events WHERE id = $1", result.case_event_id
