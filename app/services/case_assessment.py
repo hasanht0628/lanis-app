@@ -20,12 +20,6 @@ from typing import Any
 from uuid import UUID
 
 import structlog
-from pydantic_ai.exceptions import (
-    ContentFilterError,
-    ModelAPIError,
-    ModelHTTPError,
-    UnexpectedModelBehavior,
-)
 from pydantic_ai.models import Model
 from sqlalchemy import func, select, update
 
@@ -37,6 +31,7 @@ from app.agents.case_assessment.agent import (
 )
 from app.agents.case_assessment.context import load_case_context
 from app.agents.case_assessment.contracts import CaseAssessment
+from app.agents.errors import agent_error_code
 from app.agents.models import build_model, build_model_settings, describe_model
 from app.core.config import LlmSettings
 from app.core.errors import ConfigurationError, PermanentBusinessError, TransientError
@@ -77,17 +72,8 @@ class AssessmentResult:
 
 def _classify(exc: Exception) -> Exception:
     """Map an agent/provider failure to a (non-PII) application error."""
-    if isinstance(exc, ContentFilterError):
-        return AssessmentFailedError("model_refusal")
-    if isinstance(exc, UnexpectedModelBehavior):
-        return AssessmentFailedError("invalid_output")
-    if isinstance(exc, ModelHTTPError):
-        if exc.status_code == 429 or exc.status_code >= 500:
-            return AssessmentUnavailableError(f"provider_http_{exc.status_code}")
-        return AssessmentFailedError(f"provider_http_{exc.status_code}")
-    if isinstance(exc, ModelAPIError | TimeoutError):
-        return AssessmentUnavailableError("provider_unavailable")
-    return AssessmentFailedError("internal_error")
+    code, transient = agent_error_code(exc)
+    return AssessmentUnavailableError(code) if transient else AssessmentFailedError(code)
 
 
 async def _active_definition(db: Database) -> AgentDefinition:

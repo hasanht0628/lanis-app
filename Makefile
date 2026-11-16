@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed assess smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules assess intake eval-intake smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -27,6 +27,13 @@ api: ## Run FastAPI with hot reload on :8000
 worker: ## Run the Temporal worker
 	uv run python -m app.orchestration.worker
 
+intake: ## Intake a placement file (calls Claude per case), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
+	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [cases=id1,id2]' && exit 2)
+	uv run python scripts/intake.py --client "$(client)" --file "$(file)" --cases "$(cases)"
+
+eval-intake: ## Score intake against the 22 NPF test cases - REAL Claude calls (~$1)
+	uv run pytest -m live_llm tests/integration/test_live_intake_eval.py -s
+
 assess: ## Assess a case with the Case Assessment Agent (calls Claude), e.g. `make assess case=SYN-00002`
 	@test -n "$(case)" || (echo "usage: make assess case=SYN-00002" && exit 2)
 	uv run python scripts/assess_case.py $(case)
@@ -37,6 +44,9 @@ migrate: ## Apply database migrations
 
 seed: ## Load synthetic dev data (idempotent; local/test only)
 	uv run python scripts/seed.py
+
+load-rules: ## Load rules/*.yaml into policy_rules (changed rules -> new versions)
+	uv run python scripts/load_rules.py
 
 psql: ## Open psql on the app database
 	docker compose exec postgres psql -U lanis -d lanis

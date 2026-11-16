@@ -47,4 +47,6 @@ step "Applying migrations"
 uv run alembic upgrade head
 step "Seeding synthetic data"
 uv run python scripts/seed.py
+step "Loading firm rules"
+uv run python scripts/load_rules.py
 ok "Done"

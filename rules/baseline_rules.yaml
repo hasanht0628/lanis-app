@@ -1,0 +1,109 @@
+# Baseline intake rules (production baseline, set by the project owner on 2026-11-16).
+#
+# EDIT HERE, then run `make load-rules`: every changed rule becomes a NEW VERSION in the
+# `policy_rules` table (the previous version is retired with an end date), so the system can
+# always show which rule applied to a case on a given date. Never edit policy_rules directly.
+#
+# Deterministic code applies these rules (app/intake/decision.py); agents only see the results.
+# Outcomes: REJECT (no case) > ROUTE > HOLD > FLAG > ACCEPT. `restricts` adds a case hold that
+# blocks the listed capabilities.
+#
+# Values marked `needs_attorney_confirmation: true` are baseline assumptions, not verified law.
+
+rules:
+  # ------------------------------------------------------------ eligibility
+  - rule_key: intake.footprint
+    description: Placements for consumers in states the firm does not file in are rejected (return / reroute to client).
+    capability: accept_placement
+    parameters:
+      excluded_states: [FL]
+      outcome: REJECT
+      reason: outside_footprint
+
+  - rule_key: intake.suit_minimum
+    description: Balances below the suit minimum are rejected.
+    capability: accept_placement
+    parameters:
+      min_balance: "250.00"
+      placeholder: true # PLACEHOLDER - replace with the firm's real minimum
+      outcome: REJECT
+      reason: below_suit_minimum
+
+  # ------------------------------------------------------------ statute of limitations
+  - rule_key: intake.sol.NY
+    jurisdiction: NY
+    description: NY consumer-credit limitations period. Clock starts at the later of first delinquency and last payment (mirrors the client's own SOL calculation method). Time-barred placements are rejected.
+    capability: file_lawsuit
+    parameters:
+      years: 3
+      starts_from: [first_delinquency_date, last_payment_date]
+      combine: latest
+      outcome: REJECT
+      reason: time_barred
+      needs_attorney_confirmation: true
+
+  - rule_key: intake.sol.client_calc_fallback
+    description: In states without a firm SOL rule, the client's SOL calculation in the placement notes is used; if it shows the period has ended, the placement is rejected.
+    capability: file_lawsuit
+    parameters:
+      outcome: REJECT
+      reason: time_barred_per_client_calc
+      needs_attorney_confirmation: true
+
+  # ------------------------------------------------------------ legal status of the consumer
+  - rule_key: intake.bankruptcy
+    description: A bankruptcy filing triggers the automatic stay; reject and return to client.
+    capability: accept_placement
+    parameters:
+      outcome: REJECT
+      reason: bankruptcy_automatic_stay
+
+  - rule_key: intake.deceased
+    description: Deceased consumer; route to probate/estate handling, no suit against the debtor.
+    capability: file_lawsuit
+    parameters:
+      outcome: ROUTE
+      reason: deceased_route_probate
+      restricts: [file_lawsuit, contact_consumer]
+
+  - rule_key: intake.scra_active_duty
+    description: Consumer on active military duty (SCRA); hold, no default judgment.
+    capability: default_judgment
+    parameters:
+      outcome: HOLD
+      reason: scra_active_duty
+      restricts: [default_judgment]
+
+  # ------------------------------------------------------------ disputes and evidence
+  - rule_key: intake.dispute_unverified
+    description: An open, unverified dispute must be verified before suit.
+    capability: file_lawsuit
+    parameters:
+      outcome: HOLD
+      reason: dispute_unverified
+      restricts: [file_lawsuit]
+
+  - rule_key: intake.media_required
+    description: Suit cannot be filed until account media has been received.
+    capability: file_lawsuit
+    parameters:
+      outcome: HOLD
+      reason: media_not_received
+      restricts: [file_lawsuit]
+
+  # ------------------------------------------------------------ communication restrictions
+  - rule_key: intake.cease_communication
+    description: Written cease-communication received; no calls, texts or emails.
+    capability: contact_consumer
+    parameters:
+      outcome: FLAG
+      reason: cease_communication
+      restricts: [call, text, email]
+
+  - rule_key: intake.represented_by_counsel
+    description: Consumer represented by counsel; contact counsel only.
+    capability: contact_consumer
+    parameters:
+      outcome: FLAG
+      reason: represented_by_counsel
+      restricts: [contact_consumer]

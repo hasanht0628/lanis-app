@@ -47,9 +47,17 @@ else
   for var in POSTGRES_SUPERUSER_PASSWORD LANIS_DB_PASSWORD TEMPORAL_DB_PASSWORD; do
     sed -i.bak "s/__${var}__/$(openssl rand -hex 16)/g" .env
   done
+  sed -i.bak "s|__PII_ENCRYPTION_KEY__|$(openssl rand -base64 32)|g" .env
   rm -f .env.bak
   chmod 600 .env
   ok "Created .env with random development passwords"
+fi
+# Older .env files predate the SSN encryption key: add one (never overwrite an existing key).
+if ! grep -qE '^PII_ENCRYPTION_KEY=.+' .env; then
+  grep -v '^PII_ENCRYPTION_KEY=' .env > .env.tmp && mv .env.tmp .env
+  echo "PII_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> .env
+  chmod 600 .env
+  ok "Added PII_ENCRYPTION_KEY to .env"
 fi
 
 # ------------------------------------------------------------------------------------------
@@ -66,6 +74,7 @@ step "5/6 Database migrations + synthetic seed data"
 uv run alembic upgrade head
 ok "Migrations applied"
 uv run python scripts/seed.py
+uv run python scripts/load_rules.py
 
 # ------------------------------------------------------------------------------------------
 step "6/6 Smoke test"

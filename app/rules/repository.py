@@ -1,0 +1,179 @@
+"""Reading and writing rules in `policy_rules`.
+
+* `load_rule_set` returns the rules in force (approved, within their effective dates).
+* `sync_rules` makes the table match rules/*.yaml: a changed rule gets a NEW version and the
+  previous version is retired with an end date; unchanged rules are left alone. History is
+  never edited in place.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import yaml
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import PolicyRule
+
+ENFORCEMENT_FOR_OUTCOME = {
+    "REJECT": "deny",
+    "ROUTE": "require_approval",
+    "HOLD": "require_evidence",
+    "FLAG": "require_approval",
+}
+
+
+@dataclass(frozen=True)
+class Rule:
+    rule_key: str
+    version: int
+    description: str
+    parameters: dict[str, Any]
+    jurisdiction: str | None = None
+    client_id: UUID | None = None
+
+    @property
+    def ref(self) -> str:
+        """Stable reference stored with every decision, e.g. `intake.sol.NY@v1`."""
+        return f"{self.rule_key}@v{self.version}"
+
+    @property
+    def outcome(self) -> str:
+        return str(self.parameters["outcome"])
+
+    @property
+    def reason(self) -> str:
+        return str(self.parameters["reason"])
+
+    @property
+    def restricts(self) -> list[str]:
+        return list(self.parameters.get("restricts", []))
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    rules: dict[str, Rule] = field(default_factory=dict)
+
+    def get(self, rule_key: str) -> Rule | None:
+        return self.rules.get(rule_key)
+
+    def sol_rule(self, state: str | None) -> Rule | None:
+        return self.rules.get(f"intake.sol.{state}") if state else None
+
+
+async def load_rule_set(session: AsyncSession, *, at: datetime | None = None) -> RuleSet:
+    """Approved rules in force at `at` (default: now). Latest version wins per rule_key."""
+    now = at or func.now()
+    rows = (
+        await session.scalars(
+            select(PolicyRule)
+            .where(
+                PolicyRule.status == "approved",
+                or_(PolicyRule.effective_from.is_(None), PolicyRule.effective_from <= now),
+                or_(PolicyRule.effective_until.is_(None), PolicyRule.effective_until > now),
+            )
+            .order_by(PolicyRule.rule_key, PolicyRule.version)
+        )
+    ).all()
+    rules = {
+        row.rule_key: Rule(
+            rule_key=row.rule_key,
+            version=row.version,
+            description=row.description,
+            parameters=row.parameters,
+            jurisdiction=row.jurisdiction,
+            client_id=row.client_id,
+        )
+        for row in rows
+    }
+    return RuleSet(rules)
+
+
+def read_rule_file(path: Path) -> list[dict[str, Any]]:
+    data = yaml.safe_load(path.read_text())
+    rules = data.get("rules", []) if isinstance(data, dict) else []
+    keys = [r["rule_key"] for r in rules]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"{path}: duplicate rule_key")
+    for r in rules:
+        outcome = r.get("parameters", {}).get("outcome")
+        if outcome not in ENFORCEMENT_FOR_OUTCOME:
+            raise ValueError(f"{path}: {r['rule_key']} has invalid outcome {outcome!r}")
+    return rules
+
+
+@dataclass
+class SyncReport:
+    created: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)
+    retired: list[str] = field(default_factory=list)
+
+
+async def sync_rules(
+    session: AsyncSession, specs: list[dict[str, Any]], *, source: str
+) -> SyncReport:
+    """Make approved rules match `specs` (new versions for changes). Caller commits."""
+    report = SyncReport()
+    current = {
+        r.rule_key: r
+        for r in (
+            await session.scalars(
+                select(PolicyRule).where(
+                    PolicyRule.status == "approved", PolicyRule.effective_until.is_(None)
+                )
+            )
+        ).all()
+    }
+    wanted = {spec["rule_key"]: spec for spec in specs}
+
+    for key, spec in wanted.items():
+        desired = {
+            "description": spec["description"],
+            "capability": spec["capability"],
+            "parameters": spec["parameters"],
+            "jurisdiction": spec.get("jurisdiction"),
+            "enforcement_type": ENFORCEMENT_FOR_OUTCOME[spec["parameters"]["outcome"]],
+        }
+        existing = current.get(key)
+        if existing is not None and all(getattr(existing, k) == v for k, v in desired.items()):
+            report.unchanged.append(f"{key}@v{existing.version}")
+            continue
+        latest = await session.scalar(
+            select(func.max(PolicyRule.version)).where(PolicyRule.rule_key == key)
+        )
+        if existing is not None:
+            await _retire(session, existing)
+            report.retired.append(f"{key}@v{existing.version}")
+        version = (latest or 0) + 1
+        session.add(
+            PolicyRule(
+                rule_key=key,
+                version=version,
+                status="approved",
+                effective_from=func.now(),
+                scope_priority=int(spec.get("scope_priority", 0)),
+                conflict_resolution=spec.get("conflict_resolution", "escalate"),
+                **desired,
+            )
+        )
+        report.created.append(f"{key}@v{version} ({source})")
+
+    for key, existing in current.items():
+        if key not in wanted:
+            await _retire(session, existing)
+            report.retired.append(f"{key}@v{existing.version}")
+    await session.flush()
+    return report
+
+
+async def _retire(session: AsyncSession, rule: PolicyRule) -> None:
+    await session.execute(
+        update(PolicyRule)
+        .where(PolicyRule.id == rule.id)
+        .values(status="retired", effective_until=func.now())
+    )

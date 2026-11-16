@@ -3,8 +3,8 @@
 AI-native debt collections law firm platform: **PydanticAI** agents, **Temporal** durable workflows,
 **PostgreSQL + pgvector**, **FastAPI**. Inference via **Amazon Bedrock**.
 
-> Status: **Phase 3 - Case Assessment Agent** (PydanticAI + Claude Opus 5.5) on top of the
-> Phase 1 platform and Phase 2 schema. Next: running agents inside Temporal (Phase 4).
+> Status: **Phase 3 + 3b** - Case Assessment Agent and placement intake (YGC files, firm rules,
+> Notes Extraction Agent) on Claude Opus 5.5. Next: running these inside Temporal (Phase 4).
 > Architecture inputs: [docs/ai_law_firm_claude_code_architecture_v1_2/](docs/ai_law_firm_claude_code_architecture_v1_2/)
 
 ## How it fits together
@@ -67,6 +67,9 @@ make test          # unit + workflow tests (no Docker needed)
 make test-integration   # tests against the running services
 make test-live     # REAL Claude calls (costs money) - only when you mean it
 make assess case=SYN-00002   # assess one case with Claude (costs money)
+make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"   # (~$4 for 159 cases)
+make eval-intake   # score intake against the 22 NPF test cases with Claude (~$0.50)
+make load-rules    # apply edits in rules/*.yaml as new rule versions
 make smoke         # end-to-end check   |  make smoke-worker  (through your running worker)
 make lint / fmt
 make logs s=temporal    # service logs
@@ -119,6 +122,28 @@ make assess case=SYN-00002     # any seeded case: SYN-00001 .. SYN-00006
   (default `claude-opus-5-5`, effort `medium`). Only `app/agents/models.py` knows providers.
 - **Prompt** lives in `agent_definitions` (versioned); change it with a new version, not in place.
 
+## Placement intake (Phase 3b)
+
+```bash
+make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"
+```
+
+1. **Parse** the client's fixed-width file using the layout in that client's `intake_config`.
+2. **Check** the data deterministically (missing SSN/DOB, PO box, ZIP vs state, unknown product,
+   blank dates, duplicate placements).
+3. **Extract** facts from each placement's free-text notes with the Notes Extraction Agent
+   (bankruptcy, deceased, active duty, disputes, counsel, payments, media...) - every fact cites
+   its note line; the agent decides nothing.
+4. **Decide** with firm rules from `policy_rules`: ACCEPT / FLAG / HOLD / ROUTE / REJECT, recorded
+   with the rule version used. Non-rejected placements become cases (+ holds for restrictions).
+
+**Rules** are edited in [rules/baseline_rules.yaml](rules/baseline_rules.yaml), then
+`make load-rules` - each change becomes a new version (old one retired, never overwritten). The
+suit minimum is a **placeholder** and the SOL items marked `needs_attorney_confirmation` need an
+attorney's sign-off. **SSNs** are encrypted at rest (`PII_ENCRYPTION_KEY` in `.env`, created by
+`make setup`) and never stored in JSON. Test status: 22/22 expected outcomes, offline
+(`make test-integration`) and with real Claude (`make eval-intake`).
+
 ## Try the durable workflow
 
 ```bash
@@ -142,7 +167,9 @@ app/
   core/              config (env-driven), error types
   observability/     structured logging + PII redaction
   db/                SQLAlchemy base, async session; models/ = the 35 V1.2 tables
-  agents/            PydanticAI agents (models.py = provider switch; case_assessment/)
+  agents/            PydanticAI agents (models.py = provider switch; case_assessment/, notes_extraction/)
+  intake/            placement files: parser, data checks, decision engine (deterministic)
+  rules/             policy_rules loading + versioning (rule text lives in /rules/*.yaml)
   services/          business rules between API/agents and the DB (role assignment, case assessment)
   api/               routes, dependencies, middleware, error handlers
   orchestration/     Temporal client, worker, registry, interceptors (not the server itself)

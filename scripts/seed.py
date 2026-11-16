@@ -71,6 +71,46 @@ CLIENTS = [
             },
         },
     ),
+    # The client behind docs/case file/NPF_PLACEMENT_*.ygc (synthetic test placements).
+    # intake_config holds the fixed-width layout from docs/case file/NPF_YGC_layout.csv.
+    Client(
+        id=seed_id("client:npf"),
+        name="Northgate Portfolio Funding LLC (Synthetic)",
+        client_type="debt_buyer",
+        external_client_code="NPF",
+        config={"synthetic": True},
+        intake_config={
+            "format": "ygc_fixed_width",
+            "mapping_version": "npf-ygc-v1",
+            "filename_date_pattern": r"_(\d{8})\.ygc$",
+            "case_id_width": 9,
+            "slices": {
+                "common": {
+                    "record_type": [0, 2],
+                    "case_id": [2, 11],
+                    "officer_code": [47, 53],
+                    "product_code": [57, 61],
+                },
+                "01": {"account_date": [67, 75], "debt_amount": [94, 110], "plaintiff": [200, 260]},
+                "02": {
+                    "name": [67, 110],
+                    "address": [110, 160],
+                    "city_state": [164, 200],
+                    "zip": [215, 224],
+                    "phone": [228, 242],
+                    "ssn": [256, 267],
+                    "dob": [281, 291],
+                },
+                "09": {"note_date": [67, 75], "note_text": [83, None]},
+            },
+            "product_codes": {
+                "CARD": "credit_card",
+                "RETL": "retail_card",
+                "LOAN": "personal_loan",
+                "AUTO": "auto_deficiency",
+            },
+        },
+    ),
 ]
 
 # ---------------------------------------------------------------- users (one per role)
@@ -153,9 +193,59 @@ AGENT = AgentDefinition(
 )
 
 
+NOTES_EXTRACTION_PROMPT = """\
+You extract facts from the account notes of one debt-collection placement. The notes are JSON \
+lines, each with a line number, an optional date and the text. Return every fact you find as an \
+item in `facts`, with its `kind` and the note line number(s) it comes from.
+
+- Report only what the notes state. Never infer, estimate or calculate a value; if something is \
+not in the notes, do not return a fact for it. Unused fields are null.
+- Dates are YYYY-MM-DD; amounts are plain decimals without "$" or commas (e.g. 1566.17).
+- Per kind:
+  - first_delinquency: on = first delinquency date.
+  - charge_off: on = charge-off date, amount = charged-off amount.
+  - last_payment: on + amount of the last payment as stated in the account summary note, even \
+if other notes disagree (inconsistencies are checked separately).
+  - payment_after_charge_off: one fact per individual payment received after the charge-off \
+date (on = the note's date, amount).
+  - post_charge_off_interest, current_balance: amount.
+  - client_sol_calculation: state, on = START, end_date = END.
+  - placement: on = date placed for legal review, text = venue county, state = venue state.
+  - bankruptcy: text = chapter (e.g. "7"), on = filing date.
+  - deceased: text = date of death as written.
+  - active_military_duty: on = the "as of" date.
+  - cease_communication: only a request that ALL communication stop (on = received date). A \
+narrower request, such as no calls at work, is not a cease-communication request.
+  - dispute: one fact per dispute, on = received date, status = "verified" only if a later note \
+says it was verified or closed, otherwise "open" (or "withdrawn").
+  - represented_by_counsel: text = attorney / firm as written.
+  - returned_mail: on = date the mail was returned.
+  - new_address: text = an address newly reported in the notes (for example found by skip \
+trace); a note that only confirms the existing address is not a new address.
+  - media: status = "on_file" or "not_received"; if both appear, report each with its own note.
+- You do not decide consequences (time-barred, stay, eligibility, holds). Firm rules applied in \
+code decide those from the facts you report."""
+
+NOTES_AGENT = AgentDefinition(
+    id=seed_id("agent:notes_extraction:v1"),
+    stable_name="notes_extraction",
+    version=1,
+    role_description="Extracts cited, structured facts from a placement's free-text notes.",
+    system_prompt=NOTES_EXTRACTION_PROMPT,
+    model_config={
+        "default_provider": "anthropic",
+        "default_model": "claude-opus-5-5",
+        "default_effort": "medium",
+        "output_schema": "NotesFacts v1",
+    },
+    allowed_capabilities=["read_placement_notes"],
+    active=True,
+)
+
+
 def build_rows() -> list[list[object]]:
     """Rows in insertion stages: parents before the rows that reference them."""
-    parents: list[object] = [*CLIENTS, AGENT]
+    parents: list[object] = [*CLIENTS, AGENT, NOTES_AGENT]
     consumers: list[object] = []
     accounts: list[object] = []
     cases: list[object] = []

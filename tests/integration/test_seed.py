@@ -12,12 +12,12 @@ from tests.support.scratch_db import ScratchDatabases, app_dsn, run_alembic, run
 pytestmark = pytest.mark.integration
 
 EXPECTED = {
-    "clients": 2,
+    "clients": 3,
     "users": 5,
     "consumers": 6,
     "accounts": 6,
     "cases": 6,
-    "agent_definitions": 1,
+    "agent_definitions": 2,
     # Deliberately empty (decision #24): no invented compliance rules or legal deadlines.
     "policy_rules": 0,
     "case_deadlines": 0,
@@ -53,7 +53,10 @@ async def test_seed_creates_synthetic_data_once(scratch: ScratchDatabases) -> No
         )
         emails = await conn.fetch("SELECT email FROM users")
         assert all(r["email"].endswith("@example.com") for r in emails)
-        agent = await conn.fetchrow("SELECT stable_name, version, active FROM agent_definitions")
+        agent = await conn.fetchrow(
+            "SELECT stable_name, version, active FROM agent_definitions "
+            "WHERE stable_name = 'case_assessment'"
+        )
         assert tuple(agent) == ("case_assessment", 1, True)
     finally:
         await conn.close()

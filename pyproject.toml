@@ -16,6 +16,9 @@ dependencies = [
     "structlog>=26.1.0",
     "pgvector>=0.4",
     "pydantic-ai-slim[anthropic]>=2.68",
+    "zipcodes>=3.0",
+    "pyyaml>=6.0",
+    "cryptography>=44",
 ]
 
 [dependency-groups]
