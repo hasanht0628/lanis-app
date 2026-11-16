@@ -1,204 +1,246 @@
 # Lanis
 
-AI-native debt collections law firm platform: **PydanticAI** agents, **Temporal** durable workflows,
-**PostgreSQL + pgvector**, **FastAPI**. Inference via **Amazon Bedrock**.
+AI-native platform for a US debt-collection law firm. Placing clients send account files; the
+system reads them, applies the firm's rules, opens cases and has AI agents assess them for
+attorney review.
 
-> Status: **Phase 3 + 3b** - Case Assessment Agent and placement intake (YGC files, firm rules,
-> Notes Extraction Agent) on Claude Opus 5.5. Next: running these inside Temporal (Phase 4).
-> Architecture inputs: [docs/ai_law_firm_claude_code_architecture_v1_2/](docs/ai_law_firm_claude_code_architecture_v1_2/)
+**Stack:** Python 3.13 · FastAPI · PydanticAI agents · Claude (Anthropic API now, Amazon Bedrock
+later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2 + Alembic · uv.
+
+> **Golden rule:** AI agents only *read and extract*. Every legal / compliance outcome is decided
+> by deterministic code applying versioned firm rules, and every AI output needs attorney review.
+> Development uses **synthetic data only**.
+
+## What's built so far
+
+| Phase | What you get | Try it |
+|---|---|---|
+| 1 - Platform | One-command local setup: Postgres, self-hosted Temporal, API, worker; durable demo workflow | `make smoke` |
+| 2 - Database | The 35-table V1.2 schema, migrations, DB-level guard rails, synthetic seed data | `make psql` |
+| 3 - Case Assessment Agent | Claude reviews one case and returns a cited, structured assessment, saved on the case | `make assess case=SYN-00002` |
+| 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
+| 4 - next | Run intake and agents inside Temporal (crash-safe, automatic retries) | |
+
+Later: human approvals (5), Langfuse tracing (6), client/consumer memory layer, web UI, AWS.
 
 ## How it fits together
 
 ```
- FastAPI (uv, :8000) ──┐                        ┌── Postgres 17 + pgvector (Docker, :5433)
-                       ├── start / signal ──►  Temporal server (Docker, :7233) ──► UI (:8233)
- Worker  (uv)  ◄───────┘    poll tasks              │ persists to its own DBs in the same Postgres
-   └── workflows (deterministic) + activities (DB, LLM, network) ──► Postgres (app data)
+ placement file (YGC) ──► intake: parse ─► data checks ─► Notes Extraction Agent ─► firm rules ─► cases
+                                                              (Claude)          (policy_rules)    │
+ FastAPI (:8000) ─┐                                                                                ▼
+ Worker ──────────┴─► Temporal (:7233, UI :8233)        Case Assessment Agent (Claude) ──► case_events
+                                                                                                   │
+                         PostgreSQL 17 + pgvector (:5433) ◄── system of record ◄──────────────────┘
 ```
 
-- **Postgres** is the system of record (cases, approvals, events). **Temporal** owns execution
-  state (waits, retries, timers). Workflow payloads carry IDs only - never consumer PII.
-- Postgres and Temporal run in Docker. FastAPI and the worker run natively for hot reload.
-- **AWS later:** Postgres → RDS (`DATABASE_URL`, `DATABASE_SSL_MODE=verify-full`); Temporal, API and
-  worker on one server. Only environment variables change.
+- **Postgres** is the system of record: cases, decisions, rule versions, every agent run.
+  **Temporal** owns execution state (waits, retries, timers); workflow payloads carry IDs only.
+- Postgres and Temporal run in Docker; the API, worker and scripts run natively via `uv`.
+- **AWS later:** Postgres → RDS, Claude → Bedrock, Temporal/API/worker on one server. Only
+  environment variables change.
 
-## Prerequisites
+## Getting started
+
+### 1. Prerequisites
 
 | Tool | macOS | Linux |
 |---|---|---|
 | uv | `brew install uv` | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | Docker engine | `brew install colima docker docker-compose` | Docker Engine + compose plugin |
 
-macOS/Homebrew: make `docker compose` find the plugin by adding this to `~/.docker/config.json`:
+macOS/Homebrew: let `docker compose` find its plugin by adding this to `~/.docker/config.json`:
 ```json
 "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]
 ```
-Python 3.13 is installed automatically by `uv`. Allow ~8 GB free disk.
+Clone the repo **somewhere under your home folder** (Colima only shares `~`). Python 3.13 is
+installed by `uv`. Allow ~8 GB free disk.
 
-## Quick start
+### 2. Set up (one command, safe to re-run)
 
 ```bash
-make setup     # checks prerequisites, creates .env, installs deps, starts services,
-               # runs migrations and an end-to-end smoke test. Safe to re-run.
+make setup
 ```
 
-Then in two terminals:
+It checks prerequisites, creates `.env` (random DB passwords + the SSN encryption key), installs
+dependencies, starts Postgres + Temporal (and Colima on macOS), runs migrations, loads synthetic
+seed data and the firm rules, then runs an end-to-end smoke test.
+
+### 3. Add your Anthropic API key
+
+Open `.env` and set `ANTHROPIC_API_KEY=...` (`.env` is git-ignored). Needed only for commands
+that call Claude: `make assess`, `make intake`, `make eval-intake`, `make test-live`.
+
+### 4. Try it
 
 ```bash
-make worker    # Temporal worker
-make api       # FastAPI → http://localhost:8000/docs
+make assess case=SYN-00002     # Claude assesses a seeded case (~$0.05)
+make eval-intake               # intake scored against the 22 NPF test cases (~$0.50, 22/22)
+make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"   # all 159 (~$3.60)
+make psql                      # look at the results (queries below)
 ```
 
 | What | Where |
 |---|---|
-| API docs | http://localhost:8000/docs |
-| Health | http://localhost:8000/health |
 | Temporal UI | http://localhost:8233 |
+| API docs / health (after `make api`) | http://localhost:8000/docs · http://localhost:8000/health |
 | Postgres | `localhost:5433`, db `lanis`, user `lanis` (password in `.env`) - or `make psql` |
 
-## Daily commands
+## Placement intake
+
+`make intake` runs four steps per placement (`app/services/intake.py`):
+
+1. **Parse** the fixed-width file with the layout stored in the client's `intake_config` (each
+   placing client can have its own format). Every line becomes an `intake_records` row.
+2. **Check** the data in code: missing SSN/DOB, PO box only, ZIP vs state, unknown product code,
+   blank dates, duplicate placements.
+3. **Extract** facts from the free-text notes with the **Notes Extraction Agent** (Claude):
+   bankruptcy, deceased, active duty, disputes, counsel, cease-communication, payments, media,
+   the client's SOL calculation... Every fact cites its note line; the agent decides nothing.
+4. **Decide** with firm rules from `policy_rules` + the data checks:
+
+| Outcome | Meaning | What happens |
+|---|---|---|
+| ACCEPT | No issues | Case created, status `active` |
+| FLAG | Proceed, but a person must look (data issue or contact restriction) | Case `intake_review` (+ hold if a rule restricts contact) |
+| HOLD | Cannot proceed until something is resolved (dispute, media, SCRA) | Case `paused` + hold |
+| ROUTE | Needs different handling (e.g. deceased → probate) | Case `paused` + hold |
+| REJECT | Not taken (time-barred, bankruptcy, below minimum, outside footprint) | No case; reasons stay on the intake records |
+
+Each case gets an `intake.decision` event with the reasons, the **rule version** each came from
+(e.g. `rule:intake.sol.NY@v1`) and the extracted facts. Re-running a file never duplicates cases.
+
+**Test data** is in [docs/case file/](docs/case%20file/): the NPF placement file (synthetic), its
+layout, and 22 test cases with expected outcomes. Results: 22/22 offline and with real Claude,
+and all 137 other placements accepted with no false flags.
+
+## Firm rules
+
+Rules live in the **`policy_rules` table** - that is what the system reads and what decisions
+reference. They are **edited** in [rules/baseline_rules.yaml](rules/baseline_rules.yaml) (until
+there is an admin screen), then applied with:
 
 ```bash
-make up            # start Postgres + Temporal (starts Colima if it isn't running)
-make down          # stop them - data is kept
-colima stop        # (macOS) also free the VM's memory when you're done for the day
-make api / worker  # app processes
-make test          # unit + workflow tests (no Docker needed)
-make test-integration   # tests against the running services
-make test-live     # REAL Claude calls (costs money) - only when you mean it
-make assess case=SYN-00002   # assess one case with Claude (costs money)
-make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"   # (~$4 for 159 cases)
-make eval-intake   # score intake against the 22 NPF test cases with Claude (~$0.50)
-make load-rules    # apply edits in rules/*.yaml as new rule versions
-make smoke         # end-to-end check   |  make smoke-worker  (through your running worker)
-make lint / fmt
-make logs s=temporal    # service logs
-make help          # everything
+make load-rules   # each changed rule becomes a NEW version; the old one is retired, never overwritten
 ```
 
-### Database
+Current baseline (production baseline, 11 rules): footprint (FL excluded), suit minimum
+(**$250 placeholder**), NY limitations, fallback to the client's SOL calculation in other states,
+bankruptcy, deceased, SCRA, unverified dispute, media required, cease-communication, counsel.
 
-```bash
-make migrate       # apply migrations
-make seed          # load synthetic dev data (idempotent; local/test only)
-make reset-db      # drop + recreate the app DB 'lanis', migrate, seed (Temporal data kept)
-make reset-all     # wipe ALL local data (app + Temporal) and start fresh
-```
+## Case Assessment Agent
 
-### Schema (V1.2)
+`make assess case=SYN-00002` loads one case read-only and sends Claude a minimised view (never
+the SSN; account numbers and contact details only as "on file / missing"; date of birth
+included). Claude returns a summary, cited facts, missing information, data-quality issues,
+suggested next steps and open questions - no deadlines, compliance decisions or legal advice.
+Every citation must match a record that was sent (one correction allowed, then the run fails).
+The result is saved as a `case_assessment.completed` case event, flagged `requires_attorney_review`.
 
-- **Source of truth:** [docs/ai_law_firm_v1_2_complete_schema.sql](docs/ai_law_firm_v1_2_complete_schema.sql),
-  with every deviation from the V1.2 docs explained in
-  [docs/schema_decisions_v1_2.md](docs/schema_decisions_v1_2.md).
-- **ORM models:** `app/db/models/` (one file per module). **Migrations:** `migrations/versions/`.
+## Agents and models
+
+- Agents (`app/agents/`) have **no tools**: they cannot read or write anything beyond what they
+  are given. Prompts live in `agent_definitions` (versioned).
+- Provider / model / effort are configuration: `LLM_PROVIDER`, `LLM_MODEL` (default
+  `claude-opus-5-5`), `LLM_EFFORT` (default `medium`). Only `app/agents/models.py` knows providers.
+- Every run is an `agent_executions` row; results record the model, effort and token usage.
+
+## Database
+
+- **Schema source of truth:** [docs/ai_law_firm_v1_2_complete_schema.sql](docs/ai_law_firm_v1_2_complete_schema.sql);
+  every deviation from the V1.2 design docs is in [docs/schema_decisions_v1_2.md](docs/schema_decisions_v1_2.md).
 - **Guard rails in the database:** `case_events` / `audit_events` are append-only; `users.roles`
-  only accepts known roles; document versions must point at their version-1 root; `updated_at`
-  is maintained by triggers; approvals are validated and locked by trigger.
-- **Equivalence test:** `make test-integration` builds one fresh database from the canonical SQL
-  and one from Alembic and fails on any difference (columns, types, nullability, defaults,
-  constraints, indexes, triggers, functions). To change the schema, update the canonical SQL,
-  the models and add a migration (`uv run alembic revision --autogenerate -m "..."`) together.
-- **Seed data** is synthetic only. SSNs, compliance policy rules and legal deadline rules are
-  deliberately left empty.
+  only accepts known roles; document versions must point at their version-1 root; approvals are
+  validated and locked by trigger; `updated_at` is maintained by triggers.
+- **SSNs** are encrypted at rest (AES-256-GCM, `PII_ENCRYPTION_KEY` in `.env`) and never stored
+  in JSON. **Back up that key** - losing it makes stored SSNs unreadable.
+- **Changing the schema:** update the canonical SQL, the models (`app/db/models/`) and add a
+  migration (`uv run alembic revision --autogenerate -m "..."`) together - the equivalence test
+  fails otherwise.
 
-## Case Assessment Agent (Phase 3)
-
-Add your key to `.env` (`ANTHROPIC_API_KEY=...`), then:
-
-```bash
-make assess case=SYN-00002     # any seeded case: SYN-00001 .. SYN-00006
+Useful queries (`make psql`):
+```sql
+SELECT case_number, status, summary->>'intake_outcome' FROM cases ORDER BY case_number;
+SELECT normalized_external_case_id, validation_issues FROM intake_records WHERE status = 'rejected' AND record_type = '01';
+SELECT c.case_number, h.hold_type, h.restricted_capabilities FROM case_holds h JOIN cases c ON c.id = h.case_id;
+SELECT event_type, payload->'assessment'->>'summary' FROM case_events WHERE event_type LIKE 'case_assessment%';
+SELECT rule_key, version, status, parameters FROM policy_rules ORDER BY rule_key, version;
 ```
 
-- **What it does:** loads one case (read-only), sends Claude a minimised summary (never the SSN; date of birth included;
-  account numbers and contact details only as "on file / missing"), and gets back a structured
-  assessment: summary, cited facts, missing information, data-quality issues, suggested next
-  steps, open questions, confidence. No deadlines, compliance decisions or legal advice.
-- **Guard rails in code:** the agent has no tools (it cannot touch the database); every citation
-  must match a record that was sent, or Claude gets one correction and then the run fails.
-- **Saved on the case:** each run is an `agent_executions` row plus a `case_assessment.completed`
-  (or `.failed`) case event - append-only, re-runs add history. Every assessment is marked
-  `requires_attorney_review` by code, with the agent version, model, effort and token usage.
-- **Switching model/provider** is configuration: `LLM_PROVIDER`, `LLM_MODEL`, `LLM_EFFORT`
-  (default `claude-opus-5-5`, effort `medium`). Only `app/agents/models.py` knows providers.
-- **Prompt** lives in `agent_definitions` (versioned); change it with a new version, not in place.
-
-## Placement intake (Phase 3b)
+## Commands
 
 ```bash
-make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"
+make up / down          # start / stop Postgres + Temporal (data kept); `colima stop` frees the VM
+make api / worker       # FastAPI on :8000 / Temporal worker
+make migrate | seed | load-rules
+make reset-db           # recreate the app DB, migrate, seed, load rules (Temporal data kept)
+make reset-all          # wipe ALL local data and start fresh
+make test               # unit + workflow tests (no Docker, no API calls)
+make test-integration   # against running services; schema tests use throwaway lanis_scratch_* DBs
+make test-live          # REAL Claude calls - costs money
+make eval-intake        # 22-case intake scorecard with real Claude (~$0.50)
+make smoke | smoke-worker
+make lint / fmt
+make logs s=temporal
+make help               # everything
 ```
 
-1. **Parse** the client's fixed-width file using the layout in that client's `intake_config`.
-2. **Check** the data deterministically (missing SSN/DOB, PO box, ZIP vs state, unknown product,
-   blank dates, duplicate placements).
-3. **Extract** facts from each placement's free-text notes with the Notes Extraction Agent
-   (bankruptcy, deceased, active duty, disputes, counsel, payments, media...) - every fact cites
-   its note line; the agent decides nothing.
-4. **Decide** with firm rules from `policy_rules`: ACCEPT / FLAG / HOLD / ROUTE / REJECT, recorded
-   with the rule version used. Non-rejected placements become cases (+ holds for restrictions).
-
-**Rules** are edited in [rules/baseline_rules.yaml](rules/baseline_rules.yaml), then
-`make load-rules` - each change becomes a new version (old one retired, never overwritten). The
-suit minimum is a **placeholder** and the SOL items marked `needs_attorney_confirmation` need an
-attorney's sign-off. **SSNs** are encrypted at rest (`PII_ENCRYPTION_KEY` in `.env`, created by
-`make setup`) and never stored in JSON. Test status: 22/22 expected outcomes, offline
-(`make test-integration`) and with real Claude (`make eval-intake`).
-
-## Try the durable workflow
+## Durable workflow demo (Phase 1)
 
 ```bash
-# start a workflow: 1 simulated transient failure, then a 60s durable timer
-curl -s -X POST localhost:8000/workflows/hello \
-  -H 'content-type: application/json' \
+make worker   # terminal 1
+make api      # terminal 2
+curl -s -X POST localhost:8000/workflows/hello -H 'content-type: application/json' \
   -d '{"name": "Lanis", "wait_seconds": 60, "fail_first_attempts": 1}'
-
-curl -s localhost:8000/workflows/hello/<workflow_id>     # status, stage, result
+curl -s localhost:8000/workflows/hello/<workflow_id>
 ```
-
-**Restart test:** while it is waiting, stop `make worker` (Ctrl+C). The workflow stays *Running*
-in the Temporal UI. Start the worker again - it completes, and the history shows the activity was
-scheduled only once. `make test-integration` automates this check.
+While it waits, stop the worker (Ctrl+C): the workflow stays *Running* in the Temporal UI. Start
+the worker again and it completes without re-running finished work.
 
 ## Project layout
 
 ```
 app/
   main.py            FastAPI app factory
-  core/              config (env-driven), error types
+  core/              config (env-driven), error types, SSN encryption (pii.py)
   observability/     structured logging + PII redaction
   db/                SQLAlchemy base, async session; models/ = the 35 V1.2 tables
-  agents/            PydanticAI agents (models.py = provider switch; case_assessment/, notes_extraction/)
+  agents/            PydanticAI agents: models.py (provider switch), case_assessment/, notes_extraction/
   intake/            placement files: parser, data checks, decision engine (deterministic)
-  rules/             policy_rules loading + versioning (rule text lives in /rules/*.yaml)
-  services/          business rules between API/agents and the DB (role assignment, case assessment)
+  rules/             policy_rules loading + versioning
+  services/          orchestration of agents + DB: case assessment, intake, role assignment
   api/               routes, dependencies, middleware, error handlers
-  orchestration/     Temporal client, worker, registry, interceptors (not the server itself)
+  orchestration/     Temporal client, worker, registry, interceptors
   workflows/         deterministic workflow code; contracts/ = payload models
   activities/        side effects (DB, LLM, network)
+rules/               firm rules to edit (YAML) -> `make load-rules`
+docs/                V1.2 design inputs, canonical schema + decisions, test placement files
 migrations/          Alembic
 deploy/              Postgres init + Temporal schema/namespace scripts for compose
-scripts/             setup, services, reset, seed, smoke test
-tests/               unit/, workflows/ (time-skipping), integration/ (needs services;
-                     schema tests use throwaway lanis_scratch_* databases)
+scripts/             setup, services, reset, seed, load_rules, intake, assess_case, smoke test
+tests/               unit/, workflows/, integration/ (live_llm tests run only on request)
 ```
 
 ## Security notes
 
-- Synthetic data only until production controls are validated.
-- `.env` is git-ignored and created with random passwords; all service ports bind to `127.0.0.1`.
-- Logs are redacted (SSNs, long account numbers, credentials, sensitive keys) - but log IDs, not PII.
+- Synthetic data only until production controls are validated. Claude is called directly via
+  the Anthropic API during development; production consumer data goes through Bedrock.
+- `.env` is git-ignored; all service ports bind to `127.0.0.1`.
+- Logs are redacted (SSNs, long account numbers, credentials) - log IDs, never consumer data.
+  Prompts and model outputs are not logged.
 - Error messages reach Temporal history and API responses: never include consumer data in them.
 - Production must connect the app as a **non-owner** DB role: a table owner can disable the
   append-only triggers. Locally one role does both.
 
 ## Troubleshooting
 
-- **`Cannot connect to the Docker daemon`** → `colima start` (or `make up`, which does it).
+- **`Cannot connect to the Docker daemon`** → `make up` (starts Colima) or `colima start`.
 - **Colima fails on first start** (e.g. `error retrieving current runtime: empty value`) → `make up`
-  retries up to 3 times automatically. If it still fails: `colima stop --force && colima start`.
-- **`Docker cannot see files in ...`** → Colima only shares your home directory. Clone the repo
-  somewhere under `~`, or add the path to `mounts` in `~/.colima/default/colima.yaml` and
-  `colima restart`.
+  retries 3 times automatically; otherwise `colima stop --force && colima start`.
+- **`Docker cannot see files in ...`** → clone the repo under `~`, or add the path to `mounts` in
+  `~/.colima/default/colima.yaml` and `colima restart`.
 - **`docker: 'compose' is not a docker command`** → see the `cliPluginsExtraDirs` note above.
+- **`ANTHROPIC_API_KEY is not set`** → add it to `.env` (step 3).
+- **`PII_ENCRYPTION_KEY is not set`** → re-run `make setup` (it adds one to an existing `.env`).
 - **Port already in use** → change `POSTGRES_PORT` / `TEMPORAL_UI_PORT` in `.env`.
 - **A one-off container failed** (`temporal-schema`, `temporal-namespace`) → `make logs s=<name>`.
