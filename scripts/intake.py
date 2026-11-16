@@ -2,11 +2,10 @@
 
 Usage:
   make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"
-  make intake client=NPF file=... assess=true        (also assess every case created)
   make intake client=NPF file=... lifecycle=true     (also start every case's lifecycle)
   uv run python scripts/intake.py --client NPF --file ... --direct   (in-process, no Temporal)
 
-Calls the configured LLM once per placement (and once per case with assess=true) - costs money.
+Calls the configured LLM once per placement - costs money.
 Local/test only (development uses synthetic data).
 """
 
@@ -35,7 +34,6 @@ async def durable(args: argparse.Namespace) -> int:
         settings.temporal,
         client_code=args.client,
         file_path=args.file,
-        assess=args.assess,
         lifecycle=args.lifecycle,
     )
     ui = (
@@ -101,7 +99,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--client", required=True)
     parser.add_argument("--file", required=True)
-    parser.add_argument("--assess", action="store_true", help="assess every case created")
     parser.add_argument(
         "--lifecycle", action="store_true", help="start every created case's lifecycle"
     )

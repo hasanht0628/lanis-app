@@ -38,9 +38,12 @@ with workflow.unsafe.imports_passed_through():
     from pydantic_ai.exceptions import AgentRunError
 
     from app.activities.lifecycle import LifecycleActivities
-    from app.agents.case_assessment.agent import build_instructions
     from app.agents.errors import agent_error_code
-    from app.agents.pre_demand.agent import build_checklist_prompt, pre_demand_checklist_agent
+    from app.agents.pre_demand.agent import (
+        build_checklist_prompt,
+        build_instructions,
+        pre_demand_checklist_agent,
+    )
     from app.agents.pre_demand.contracts import ChecklistDeps
     from app.lifecycle.catalog import SYSTEM_FAILURE
     from app.lifecycle.definition import (
@@ -50,7 +53,7 @@ with workflow.unsafe.imports_passed_through():
         after_hold,
         parse_transition,
     )
-    from app.workflows.contracts.assessment import DecisionInput, DecisionRecorded
+    from app.workflows.contracts.approvals import DecisionInput, DecisionRecorded
     from app.workflows.contracts.lifecycle import (
         INTERRUPTED,
         BeginStepInput,

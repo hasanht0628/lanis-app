@@ -11,11 +11,11 @@ from tests.support.intake_fixtures import RULES_FILE
 
 def test_baseline_rules_file_is_valid() -> None:
     rules = read_rule_file(RULES_FILE)
-    assert len(rules) == 21
+    assert len(rules) == 18
     for rule in rules:
         if rule["rule_key"].startswith("intake."):
             assert rule["parameters"]["outcome"] in ENFORCEMENT_FOR_OUTCOME
-        elif rule["rule_key"].startswith(("agent_action.", "lifecycle.approval.")):
+        elif rule["rule_key"].startswith("lifecycle.approval."):
             assert rule["enforcement_type"] == "require_approval"
             assert rule["parameters"]["approver_roles"]
         assert rule["description"] and rule["capability"]

@@ -2,7 +2,8 @@
 
 `sync_agent_definitions` makes `agent_definitions` match the file: a changed agent gets a NEW
 version that becomes the only active one; earlier versions stay (inactive), so every past run
-still references the exact prompt it used. Nothing is edited in place.
+still references the exact prompt it used. An agent removed from the file is deactivated (its rows
+stay). Nothing is edited in place.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ def read_agent_file(path: Path = DEFINITIONS_FILE) -> list[dict[str, Any]]:
 class AgentSyncReport:
     created: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
+    deactivated: list[str] = field(default_factory=list)
 
 
 async def sync_agent_definitions(
@@ -76,6 +78,19 @@ async def sync_agent_definitions(
         )
         session.add(AgentDefinition(stable_name=name, version=version, active=True, **desired))
         report.created.append(f"{name}@v{version}")
+    wanted = {spec["stable_name"] for spec in specs}
+    removed = (
+        await session.scalars(
+            select(AgentDefinition).where(
+                AgentDefinition.active.is_(True), AgentDefinition.stable_name.not_in(wanted)
+            )
+        )
+    ).all()
+    for row in removed:
+        await session.execute(
+            update(AgentDefinition).where(AgentDefinition.id == row.id).values(active=False)
+        )
+        report.deactivated.append(f"{row.stable_name}@v{row.version}")
     await session.flush()
     return report
 

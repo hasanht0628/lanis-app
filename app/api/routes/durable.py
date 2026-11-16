@@ -1,9 +1,9 @@
-"""Start and track durable intake / assessment workflows (LOCAL/TEST ONLY - no auth yet).
+"""Start and track durable intake / case lifecycle workflows (LOCAL/TEST ONLY - no auth yet).
 
 POST /intake/batches                    start intake of a placement file
 GET  /intake/batches/{workflow_id}      status, live progress, result
-POST /cases/{case_id}/assessments       start a Case Assessment
-GET  /assessments/{workflow_id}         status, result
+POST /cases/{case_id}/lifecycle         start the case's lifecycle workflow
+GET  /cases/{case_id}/lifecycle         status, live progress, result
 
 Authentication arrives with Phase 5 (approvals); until then app/main.py mounts this router only
 when APP_ENV is local or test.
@@ -25,19 +25,19 @@ from app.api.deps import SessionDep, SettingsDep, TemporalDep
 from app.core.config import Settings
 from app.core.errors import NotFoundError
 from app.db.models import Case
-from app.orchestration.starters import start_assessment, start_intake
-from app.workflows.case_assessment import CaseAssessmentWorkflow
-from app.workflows.contracts.assessment import AssessCaseResult
+from app.orchestration.starters import start_intake, start_lifecycle
+from app.workflows.case_lifecycle import CaseLifecycleWorkflow, lifecycle_workflow_id
 from app.workflows.contracts.intake import IntakeProgress, IntakeResult
+from app.workflows.contracts.lifecycle import LifecycleProgress, LifecycleResult
 from app.workflows.intake import PlacementIntakeWorkflow
 
-router = APIRouter(tags=["intake & assessment (local)"])
+router = APIRouter(tags=["intake & case lifecycle (local)"])
 
 
 class StartIntakeRequest(BaseModel):
     client_code: str
     file_path: str
-    assess: bool = False
+    lifecycle: bool = False  # start every created case's lifecycle
 
 
 class WorkflowStarted(BaseModel):
@@ -53,10 +53,15 @@ class IntakeStatus(BaseModel):
     result: IntakeResult | None = None
 
 
-class AssessmentStatus(BaseModel):
+class StartLifecycleRequest(BaseModel):
+    workflow_key: str | None = None  # default: the client's configured workflow
+
+
+class LifecycleStatus(BaseModel):
     workflow_id: str
     status: str
-    result: AssessCaseResult | None = None
+    progress: LifecycleProgress | None = None
+    result: LifecycleResult | None = None
 
 
 def _ui_url(settings: Settings, workflow_id: str) -> str:
@@ -83,7 +88,7 @@ async def start_intake_batch(
         settings.temporal,
         client_code=body.client_code,
         file_path=body.file_path,
-        assess=body.assess,
+        lifecycle=body.lifecycle,
     )
     return WorkflowStarted(
         workflow_id=handle.id,
@@ -111,14 +116,20 @@ async def get_intake_batch(workflow_id: str, temporal: TemporalDep) -> IntakeSta
     return response
 
 
-@router.post("/cases/{case_id}/assessments", status_code=202, response_model=WorkflowStarted)
-async def start_case_assessment(
-    case_id: UUID, temporal: TemporalDep, settings: SettingsDep, session: SessionDep
+@router.post("/cases/{case_id}/lifecycle", status_code=202, response_model=WorkflowStarted)
+async def start_case_lifecycle(
+    case_id: UUID,
+    body: StartLifecycleRequest,
+    temporal: TemporalDep,
+    settings: SettingsDep,
+    session: SessionDep,
 ) -> WorkflowStarted:
     if await session.scalar(select(Case.id).where(Case.id == case_id)) is None:
         raise NotFoundError(f"Case {case_id} not found")
     client = await temporal.client()
-    handle = await start_assessment(client, settings.temporal, case_id=case_id)
+    handle = await start_lifecycle(
+        client, settings.temporal, case_id=case_id, workflow_key=body.workflow_key
+    )
     return WorkflowStarted(
         workflow_id=handle.id,
         run_id=handle.result_run_id,
@@ -126,15 +137,21 @@ async def start_case_assessment(
     )
 
 
-@router.get("/assessments/{workflow_id}", response_model=AssessmentStatus)
-async def get_assessment(workflow_id: str, temporal: TemporalDep) -> AssessmentStatus:
+@router.get("/cases/{case_id}/lifecycle", response_model=LifecycleStatus)
+async def get_case_lifecycle(case_id: UUID, temporal: TemporalDep) -> LifecycleStatus:
     client = await temporal.client()
-    handle = client.get_workflow_handle_for(CaseAssessmentWorkflow.run, workflow_id)
+    workflow_id = lifecycle_workflow_id(case_id)
+    handle = client.get_workflow_handle_for(CaseLifecycleWorkflow.run, workflow_id)
     description = await _describe(handle, workflow_id)
     status = description.status
-    response = AssessmentStatus(
-        workflow_id=workflow_id, status=status.name if status else "UNKNOWN"
-    )
+    response = LifecycleStatus(workflow_id=workflow_id, status=status.name if status else "UNKNOWN")
     if status == WorkflowExecutionStatus.COMPLETED:
         response.result = await handle.result()
+    elif status == WorkflowExecutionStatus.RUNNING:
+        try:  # answered by a worker; unknown if none is running
+            response.progress = await asyncio.wait_for(
+                handle.query(CaseLifecycleWorkflow.progress), timeout=3
+            )
+        except Exception:
+            response.progress = None
     return response

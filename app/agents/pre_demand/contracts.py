@@ -15,13 +15,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.agents.case_assessment.contracts import AssessmentDeps, RecordRef
+from app.agents.case_tools.contracts import CaseDeps, RecordRef
 
 ItemStatus = Literal["supported", "contradicted", "unknown"]
 
 
 @dataclass(frozen=True)
-class ChecklistDeps(AssessmentDeps):
+class ChecklistDeps(CaseDeps):
     item_keys: tuple[str, ...] = ()
 
 

@@ -8,8 +8,8 @@ from temporalio import activity
 
 from app.core.config import Settings
 from app.db.session import Database
-from app.services import case_assessment, lifecycle, lifecycle_steps
-from app.workflows.contracts.assessment import DecisionInput, DecisionRecorded
+from app.services import approvals, lifecycle, lifecycle_steps
+from app.workflows.contracts.approvals import DecisionInput, DecisionRecorded
 from app.workflows.contracts.lifecycle import (
     BeginStepInput,
     DeadlineInfo,
@@ -102,7 +102,7 @@ class LifecycleActivities:
 
     @activity.defn(name="lifecycle.record_decision")
     async def record_decision(self, params: DecisionInput) -> DecisionRecorded:
-        return await case_assessment.record_decision(self._db, params)
+        return await approvals.record_decision(self._db, params)
 
     # ------------------------------------------------------------ holds / escalation
 

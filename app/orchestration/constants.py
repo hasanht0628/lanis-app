@@ -1,7 +1,7 @@
 """Stable workflow ID formats.
 
 Workflow IDs are business keys: starting a workflow with an ID that is already running is
-rejected by Temporal, which gives us de-duplication for free (e.g. one assessment per case).
+rejected by Temporal, which gives us de-duplication for free (e.g. one lifecycle per case).
 Never put PII in a workflow ID - it is visible in the Temporal UI and history.
 """
 

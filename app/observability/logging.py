@@ -5,7 +5,7 @@ sqlalchemy) - goes through one formatter, so redaction is applied to all of it.
 
 Usage:
     log = structlog.get_logger(__name__)
-    log.info("case.assessed", case_id=str(case_id))   # event name + IDs, never PII
+    log.info("hold.opened", case_id=str(case_id))   # event name + IDs, never PII
 
 Later (Langfuse phase), trace/span IDs get added here so logs and traces correlate.
 """

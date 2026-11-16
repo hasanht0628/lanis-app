@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows assess approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -27,16 +27,13 @@ api: ## Run FastAPI with hot reload on :8000
 worker: ## Run the Temporal worker
 	uv run python -m app.orchestration.worker
 
-intake: ## Durable intake via Temporal (needs `make worker`; calls Claude per case; assess=true also assesses, lifecycle=true starts each case's lifecycle), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
-	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [assess=true] [lifecycle=true]' && exit 2)
-	uv run python scripts/intake.py --client "$(client)" --file "$(file)" $(if $(filter true,$(assess)),--assess,) $(if $(filter true,$(lifecycle)),--lifecycle,)
+intake: ## Durable intake via Temporal (needs `make worker`; calls Claude per case; lifecycle=true starts each case's lifecycle), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
+	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [lifecycle=true]' && exit 2)
+	uv run python scripts/intake.py --client "$(client)" --file "$(file)" $(if $(filter true,$(lifecycle)),--lifecycle,)
 
 eval-intake: ## Score intake against the 22 NPF test cases - REAL Claude calls (~$1)
 	uv run pytest -m live_llm tests/integration/test_live_intake_eval.py -s
 
-assess: ## Durable case assessment via Temporal (needs `make worker`; calls Claude), e.g. `make assess case=SYN-00002`
-	@test -n "$(case)" || (echo "usage: make assess case=SYN-00002" && exit 2)
-	uv run python scripts/assess_case.py $(case)
 
 approvals: ## List pending approvals (dev tool; Phase 5 adds the authenticated API)
 	uv run python scripts/approvals.py list

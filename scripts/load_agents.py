@@ -23,10 +23,12 @@ async def main() -> int:
         await db.dispose()
     print(
         f"agents/definitions.yaml: {len(report.created)} new version(s), "
-        f"{len(report.unchanged)} unchanged"
+        f"{len(report.unchanged)} unchanged, {len(report.deactivated)} deactivated"
     )
     for line in report.created:
         print(f"  + {line}")
+    for line in report.deactivated:
+        print(f"  - deactivated {line} (removed from the file)")
     return 0
 
 

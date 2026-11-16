@@ -1,8 +1,8 @@
 # Lanis
 
 AI-native platform for a US debt-collection law firm. Placing clients send account files; the
-system reads them, applies the firm's rules, opens cases and has AI agents assess them for
-attorney review.
+system reads them, applies the firm's rules, opens cases and runs each case through the firm's
+collections lifecycle, with AI agents preparing work for attorney review.
 
 **Stack:** Python 3.13 · FastAPI · PydanticAI agents · Claude (Anthropic API now, Amazon Bedrock
 later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2 + Alembic · uv.
@@ -17,9 +17,8 @@ later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2
 |---|---|---|
 | 1 - Platform | One-command local setup: Postgres, self-hosted Temporal, API, worker; durable demo workflow | `make smoke` |
 | 2 - Database | The V1.2 schema (35 tables + `workflow_definitions`), migrations, DB-level guard rails, synthetic seed data | `make psql` |
-| 3 - Case Assessment Agent | Claude reads one case through read-only tools and recommends ONE action from a fixed list | `make assess case=SYN-00002` |
 | 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
-| 4 - Durable execution | Intake and assessment run as Temporal workflows (crash-safe, retries, encrypted payloads); a proposed action waits durably for a reviewer, then is re-checked and executed | `make worker` + `make assess` + `make decide` |
+| 4 - Durable execution | Intake and case lifecycles run as Temporal workflows (crash-safe, retries, encrypted payloads); approvals wait durably for the right person | `make worker` |
 | 4b - Case lifecycle | Editable, versioned workflow definitions run by one generic Temporal workflow: stages 01-04 (intake → scrubs → attorney pre-demand review → validation notice) + the pre-suit wait, holds at any stage, fake vendors | `make lifecycle case=SYN-00002` |
 
 Next: human approvals API (5), Langfuse tracing (6), lifecycle stages 05-11 + real vendors. Later: client/consumer memory layer, web UI, AWS.
@@ -30,7 +29,7 @@ Next: human approvals API (5), Langfuse tracing (6), lifecycle stages 05-11 + re
  placement file (YGC) ──► intake: parse ─► data checks ─► Notes Extraction Agent ─► firm rules ─► cases
                                                               (Claude)          (policy_rules)    │
  FastAPI (:8000) ─┐                                                                                ▼
- Worker ──────────┴─► Temporal (:7233, UI :8233)        Case Assessment Agent (Claude) ──► case_events
+ Worker ──────────┴─► Temporal (:7233, UI :8233)        Case lifecycle (stages 01-04) ──► case_events
                                                                                                    │
                          PostgreSQL 17 + pgvector (:5433) ◄── system of record ◄──────────────────┘
 ```
@@ -71,21 +70,21 @@ seed data and the firm rules, then runs an end-to-end smoke test.
 ### 3. Add your Anthropic API key
 
 Open `.env` and set `ANTHROPIC_API_KEY=...` (`.env` is git-ignored). Needed only for commands
-that call Claude: `make assess`, `make intake`, `make eval-intake`, `make test-live`.
+that call Claude: `make intake`, `make lifecycle`, `make eval-intake`, `make test-live`.
 
 ### 4. Try it
 
-Start the worker in its own terminal first - intake and assessment run on it:
+Start the worker in its own terminal first - intake and case lifecycles run on it:
 
 ```bash
 make worker                    # terminal 1 (keep running)
 ```
 
 ```bash
-make assess case=SYN-00002     # Claude assesses a seeded case (~$0.05)
+make lifecycle case=SYN-00002  # run a seeded case through stages 01-04 (Claude fills the checklist)
 make eval-intake               # intake scored against the 22 NPF test cases (~$0.50, 22/22)
 make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"   # all 159 (~$3.60)
-make intake client=NPF file=... assess=true   # + assess every case created (~$0.05 per case)
+make intake client=NPF file=... lifecycle=true   # + start every created case's lifecycle
 make psql                      # look at the results (queries below)
 ```
 
@@ -125,14 +124,14 @@ and all 137 other placements accepted with no false flags.
 
 ## Durable execution (Temporal)
 
-`make intake` and `make assess` start **Temporal workflows** and need `make worker` running
+`make intake` and `make lifecycle` start **Temporal workflows** and need `make worker` running
 (watch them at http://localhost:8233). Add `--direct` to the scripts to run in-process instead.
 
 | Workflow | Id (business key) | What it does |
 |---|---|---|
 | `PlacementIntakeWorkflow` | `intake-<client>-<file sha256>` | Registers the file once, processes placements in pages (8 at a time) as child workflows, continue-as-new per page, completes the batch. The same file can't run twice. |
-| `PlacementWorkflow` | `<intake id>-<case id>` | Notes Extraction Agent → decide → persist; with `assess=true` also starts the assessment. |
-| `CaseAssessmentWorkflow` | `assess-<case uuid>` | Case Assessment Agent → saved on the case. One at a time per case. |
+| `PlacementWorkflow` | `<intake id>-<case id>` | Notes Extraction Agent → decide → persist; with `lifecycle=true` also starts the case's lifecycle. |
+| `CaseLifecycleWorkflow` | `lifecycle-<case uuid>` | Runs the case through its workflow definition (see Case lifecycle). One per case. |
 
 - **Crash-safe:** stop the worker mid-file and start it again - it resumes; finished placements
   are never redone (tested: one extraction run and one decision per placement).
@@ -149,10 +148,10 @@ and all 137 other placements accepted with no false flags.
 
 ```bash
 curl -s -X POST localhost:8000/intake/batches -H 'content-type: application/json' \
-  -d '{"client_code": "NPF", "file_path": "docs/case file/NPF_PLACEMENT_20261102.ygc", "assess": false}'
+  -d '{"client_code": "NPF", "file_path": "docs/case file/NPF_PLACEMENT_20261102.ygc", "lifecycle": false}'
 curl -s localhost:8000/intake/batches/<workflow_id>        # status, live progress, result
-curl -s -X POST localhost:8000/cases/<case uuid>/assessments
-curl -s localhost:8000/assessments/<workflow_id>
+curl -s -X POST localhost:8000/cases/<case uuid>/lifecycle -H 'content-type: application/json' -d '{}'
+curl -s localhost:8000/cases/<case uuid>/lifecycle          # status, live progress, result
 ```
 
 ## Firm rules
@@ -168,34 +167,9 @@ make load-rules   # each changed rule becomes a NEW version; the old one is reti
 Intake baseline (production baseline, 11 rules): footprint (FL excluded), suit minimum
 (**$250 placeholder**), NY limitations, fallback to the client's SOL calculation in other states,
 bankruptcy, deceased, SCRA, unverified dispute, media required, cease-communication, counsel.
-Plus `agent_action.*` (what agents may propose) and `lifecycle.*` (approval roles, the attorney
+Plus `lifecycle.*` (approval roles, the attorney
 sign-off gate, SCRA freshness 30 days, 45 days from notice to suit - timings from the firm's 2023
 lifecycle map, marked `needs_attorney_confirmation`).
-
-## Case Assessment Agent and approvals
-
-```bash
-make assess case=SYN-00002        # agent assesses + proposes; the workflow waits for a reviewer
-make approvals                    # list pending approvals
-make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
-#   decision: approve | reject | request_changes      (dev tool - Phase 5 adds the authed API)
-```
-
-1. The agent gets only the case id and reads the case through **read-only tools** (case,
-   client, account, consumer, holds, documents, compliance checks, events). No tool accepts an
-   id, so it can't read another case. Data is minimised (no SSN; account numbers / contact
-   details only as "on file / missing").
-2. It returns a cited assessment (every citation must be a record a tool returned) and ONE
-   **recommended action**: `request_compliance_review`, `request_human_review`, `place_on_hold`
-   or `insufficient_information`. No deadlines, compliance decisions or legal advice.
-3. The assessment is saved as a case event; the action becomes an **`agent_tasks`** row. Firm
-   rules (`agent_action.*` in `rules/baseline_rules.yaml`) decide if it needs approval and who
-   may decide; an action with no rule is **denied**.
-4. The workflow **waits durably** (no worker held, survives restarts). The decision arrives as a
-   Temporal Update and is saved to PostgreSQL (role-checked) before anything continues.
-5. **Approve** → re-check approval, rule and active holds, then carry out the action (create the
-   hold / compliance-check request). **Reject** → nothing happens. **Request changes** → the
-   agent re-runs with the reviewer's notes (max 2 rounds).
 
 ## Case lifecycle (workflow definitions)
 
@@ -240,6 +214,12 @@ the case. **Gate:** before a step runs, `can_act` checks active holds AND sign-o
 whatever the YAML says. **Escalation:** an unhandled failure, a missing sign-off or a loop
 (`max_visits`) stops the case and waits for an attorney/reviewer to `resume` it.
 
+**Approvals:** an approval step creates an `approvals` row and the workflow waits durably (no
+worker held, survives restarts). `make approvals` lists them; `make decide` sends the decision as
+a Temporal Update, saved to PostgreSQL - role-checked against the step's rule (`approver_roles`)
+and the approvals trigger (attorney approvals need the attorney role) - before the case continues.
+Approve / reject / request changes each lead where the definition says.
+
 Records: `agent_plans` (one per lifecycle run, pins the definition version), `agent_tasks` (one
 per step), `case_events` (history), `case_holds`, `approvals`, `compliance_checks` (scrubs),
 `documents`, `communications` + `communication_deliveries`, `integration_operations`,
@@ -247,8 +227,10 @@ per step), `case_events` (history), `case_holds`, `approvals`, `compliance_check
 
 ## Agents and models
 
-- Agents (`app/agents/`) can't write anything: the Case Assessment and Pre-demand Checklist
-  Agents have read-only tools scoped to their case; the Notes Extraction Agent has none.
+- Two agents, both tied to a lifecycle step: the **Notes Extraction Agent** (intake; reads only
+  the placement's notes, no tools) and the **Pre-demand Checklist Agent** (stage 03; read-only
+  case tools in `app/agents/case_tools/` - no tool accepts an id, no SSN, contact details only as
+  counts/states; every citation must be a record a tool returned). Neither can write anything.
 - **Prompts** are edited in [agents/definitions.yaml](agents/definitions.yaml), then
   `make load-agents` (also run by `make seed`): a change becomes a new active version in
   `agent_definitions`; old versions stay, so past runs point at the exact prompt they used.
@@ -274,7 +256,7 @@ Useful queries (`make psql`):
 SELECT case_number, status, summary->>'intake_outcome' FROM cases ORDER BY case_number;
 SELECT normalized_external_case_id, validation_issues FROM intake_records WHERE status = 'rejected' AND record_type = '01';
 SELECT c.case_number, h.hold_type, h.restricted_capabilities FROM case_holds h JOIN cases c ON c.id = h.case_id;
-SELECT event_type, payload->'assessment'->>'summary' FROM case_events WHERE event_type LIKE 'case_assessment%';
+SELECT c.case_number, c.lifecycle_stage, e.event_type, e.occurred_at FROM case_events e JOIN cases c ON c.id = e.case_id ORDER BY e.occurred_at DESC LIMIT 30;
 SELECT rule_key, version, status, parameters FROM policy_rules ORDER BY rule_key, version;
 ```
 
@@ -317,14 +299,14 @@ app/
   core/              config (env-driven), error types, SSN encryption (pii.py)
   observability/     structured logging + PII redaction
   db/                SQLAlchemy base, async session; models/ = the 36 tables
-  agents/            PydanticAI agents: models.py (provider switch), case_assessment/, notes_extraction/,
-                     pre_demand/
+  agents/            PydanticAI agents: models.py (provider switch), notes_extraction/, pre_demand/,
+                     case_tools/ (read-only case tools + citation guard)
   lifecycle/         workflow definition format + validation, catalog of step building blocks, loading
   integrations/      vendor adapters (fakes for dev)
   storage/           encrypted object storage (local files now, S3 later)
   intake/            placement files: parser, data checks, decision engine (deterministic)
   rules/             policy_rules loading + versioning
-  services/          orchestration of agents + DB: case assessment, intake, role assignment
+  services/          intake, lifecycle (+ steps), approvals, role assignment
   api/               routes, dependencies, middleware, error handlers
   orchestration/     Temporal client, worker, registry, interceptors
   workflows/         deterministic workflow code; contracts/ = payload models
@@ -336,7 +318,7 @@ templates/           locked, versioned document templates
 docs/                V1.2 design inputs, canonical schema + decisions, test placement files
 migrations/          Alembic
 deploy/              Postgres init + Temporal schema/namespace scripts for compose
-scripts/             setup, services, reset, seed, load_rules, intake, assess_case, smoke test
+scripts/             setup, services, reset, seed, load_*, intake, lifecycle, approvals, smoke test
 tests/               unit/, workflows/, integration/ (live_llm tests run only on request)
 ```
 

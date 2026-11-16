@@ -20,7 +20,6 @@ CONCURRENCY = 8  # placements processed in parallel
 class IntakeInput(BaseModel):
     client_code: str
     file_path: str
-    assess: bool = False  # also run the Case Assessment Agent on every case created
     lifecycle: bool = False  # also start the case lifecycle workflow for every case created
     page_size: int = PAGE_SIZE
     concurrency: int = CONCURRENCY
@@ -51,7 +50,6 @@ class IntakeProgress(BaseModel):
 class PlacementInput(BaseModel):
     batch_id: UUID
     case_id: str
-    assess: bool = False
     lifecycle: bool = False
 
 

@@ -1,4 +1,4 @@
-"""Read-only loaders behind the Case Assessment Agent's tools (one per record type).
+"""Read-only loaders behind the case tools (one per record type).
 
 Data minimisation happens HERE, deterministically: the SSN column is never selected (only its
 presence), and account numbers and contact details are reduced to flags / counts.
@@ -14,7 +14,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.case_assessment.contracts import (
+from app.agents.case_tools.contracts import (
     AccountRecord,
     CaseRecord,
     ClientRecord,

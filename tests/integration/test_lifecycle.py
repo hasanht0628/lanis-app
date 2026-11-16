@@ -23,7 +23,8 @@ from temporalio.client import WorkflowHandle, WorkflowUpdateFailedError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer
 
-from app.agents.case_assessment.tools import set_tool_database
+from app.agents.case_tools.context import load_consumer
+from app.agents.case_tools.tools import set_tool_database
 from app.agents.models import set_model_override
 from app.core.config import DatabaseSettings, Settings
 from app.core.errors import PermanentBusinessError
@@ -95,6 +96,7 @@ async def env(
     set_model_override("pre_demand_checklist", model)
     set_tool_database(db)
     task_queue = f"lifecycle-{uuid4().hex[:8]}"
+
     worker = build_worker(
         temporal.client, task_queue=task_queue, activities=bound_activities(db, settings)
     )
@@ -228,6 +230,8 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
             await decide(env, progress.pending_approval_id, email, "approve")
     assert (await handle.query(CaseLifecycleWorkflow.progress)).state == "awaiting_approval"
     await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    with pytest.raises(PermanentBusinessError):  # decided once; a second decision is refused
+        await decide(env, progress.pending_approval_id, "reviewer@example.com", "reject")
 
     result = await handle.result()  # the 45-day pre-suit wait is skipped by the test server
     assert result.ending == "ready_for_suit_review"
@@ -430,3 +434,12 @@ async def test_running_cases_keep_their_definition_version(env: dict[str, Any]) 
     assert (await until(newer, lambda p: p.version is not None)).version == 2
     for h in (handle, newer):
         await h.terminate("test done")
+
+
+async def test_tool_data_is_minimised(env: dict[str, Any]) -> None:
+    async with env["db"].session() as session:
+        consumer = await load_consumer(session, await case_id(env, "SYN-00001"))
+    dumped = consumer.model_dump_json()
+    assert "ssn_on_file" in dumped and "encrypted_ssn" not in dumped
+    assert "contact_data" not in dumped and "example.com" not in dumped
+    assert "Example Street" not in dumped and consumer.address_states == ["OH"]

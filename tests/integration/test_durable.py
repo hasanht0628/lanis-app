@@ -1,4 +1,5 @@
-"""Durable intake + assessment on the real local Temporal server, fresh DB, fake models (no cost).
+"""Durable intake (+ starting case lifecycles) on the real local Temporal server, fresh DB, fake
+models (no cost).
 
 The worker runs in-process with DB-bound activities pointing at a scratch database; the durable
 agents' models are replaced via `set_model_override` (agents are imported passed-through the
@@ -11,7 +12,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import asyncpg
 import pytest
@@ -23,23 +24,23 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.worker import Replayer
 
-from app.agents.case_assessment.tools import set_tool_database
+from app.agents.case_tools.tools import set_tool_database
 from app.agents.models import set_model_override
 from app.core.config import DatabaseSettings, Settings, get_settings
-from app.core.errors import PermanentBusinessError
 from app.db.session import Database
+from app.lifecycle.repository import read_definition_files, sync_workflow_definitions
 from app.orchestration.client import build_data_converter, connect_temporal
 from app.orchestration.registry import WORKFLOWS, bound_activities
 from app.orchestration.worker import build_worker
 from app.rules.repository import read_rule_file, sync_rules
 from app.services.approvals import submit_decision
-from app.workflows.case_assessment import CaseAssessmentWorkflow
-from app.workflows.contracts.assessment import AssessCaseInput
+from app.workflows.case_lifecycle import CaseLifecycleWorkflow
 from app.workflows.contracts.intake import IntakeInput
+from app.workflows.contracts.lifecycle import LifecycleInput
 from app.workflows.intake import PlacementIntakeWorkflow
 from tests.support.durable import outcomes_by_case, subset_file
+from tests.support.fake_checklist import fake_checklist_model
 from tests.support.fake_extractor import fake_extractor_model
-from tests.support.fake_llm import fake_model
 from tests.support.intake_expectations import PLACEMENT_FILE, score
 from tests.support.intake_fixtures import RULES_FILE
 from tests.support.scratch_db import (
@@ -58,7 +59,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def env(scratch: ScratchDatabases) -> AsyncIterator[dict[str, Any]]:
+async def env(scratch: ScratchDatabases, tmp_path: Path) -> AsyncIterator[dict[str, Any]]:
     name = await scratch.create("durable")
     await asyncio.to_thread(run_alembic, name, "upgrade", "head")
     seeded = await asyncio.to_thread(run_script, name, "scripts/seed.py")
@@ -68,9 +69,13 @@ async def env(scratch: ScratchDatabases) -> AsyncIterator[dict[str, Any]]:
     async with db.session() as session:
         await sync_rules(session, read_rule_file(RULES_FILE), source="test")
         await session.commit()
+    async with db.session() as session:
+        await sync_workflow_definitions(session, read_definition_files())
+        await session.commit()
     settings = Settings(
         database=DatabaseSettings(url=SecretStr(url)),
         pii_encryption_key=SecretStr(new_pii_key()),
+        storage_dir=tmp_path / "objects",
     )
     client = await connect_temporal(get_settings().temporal)
     set_tool_database(db)
@@ -82,10 +87,10 @@ async def env(scratch: ScratchDatabases) -> AsyncIterator[dict[str, Any]]:
 @pytest.fixture(autouse=True)
 def fake_models() -> Iterator[None]:
     set_model_override("notes_extraction", fake_extractor_model())
-    set_model_override("case_assessment", fake_model()[0])
+    set_model_override("pre_demand_checklist", fake_checklist_model()[0])
     yield
     set_model_override("notes_extraction", None)
-    set_model_override("case_assessment", None)
+    set_model_override("pre_demand_checklist", None)
 
 
 def worker(env: dict[str, Any], task_queue: str):  # type: ignore[no-untyped-def]
@@ -155,28 +160,30 @@ async def test_durable_intake_of_the_whole_file(env: dict[str, Any]) -> None:
     assert runs[0][0] == 159  # exactly one extraction run per placement
 
 
-async def test_assess_true_assesses_every_case_created(env: dict[str, Any], tmp_path: Path) -> None:
+async def test_lifecycle_true_starts_every_created_case(
+    env: dict[str, Any], tmp_path: Path
+) -> None:
     path = subset_file(tmp_path, {"004550699", "000505617", "002087480"})  # accept, flag, reject
     task_queue = f"durable-{uuid4().hex[:8]}"
     query = (
-        "SELECT c.case_number, c.id FROM approvals a JOIN cases c ON c.id = a.case_id "
-        "WHERE a.status = 'pending' AND c.case_number = ANY($1::text[])"
+        "SELECT c.case_number, c.id FROM agent_plans p JOIN cases c ON c.id = p.case_id "
+        "WHERE c.case_number = ANY($1::text[])"
     )
     numbers = ["NPF-004550699", "NPF-000505617", "NPF-002087480"]
     async with worker(env, task_queue):
         result = await env["client"].execute_workflow(
             PlacementIntakeWorkflow.run,
-            IntakeInput(client_code="NPF", file_path=str(path), assess=True),
+            IntakeInput(client_code="NPF", file_path=str(path), lifecycle=True),
             id=f"intake-test-{uuid4().hex}",
             task_queue=task_queue,
         )
         assert result.outcomes == {"ACCEPT": 1, "FLAG": 1, "REJECT": 1}
-        # Each created case got an assessment that now waits for a reviewer (detached child).
+        # Each created case got its own lifecycle workflow (detached child); none for the reject.
         async with asyncio.timeout(60):
             while len(rows := await fetch(env, query, numbers)) < 2:  # noqa: ASYNC110
                 await asyncio.sleep(0.3)
         for row in rows:
-            await env["client"].get_workflow_handle(f"assess-{row['id']}").terminate("test done")
+            await env["client"].get_workflow_handle(f"lifecycle-{row['id']}").terminate("test done")
     assert sorted(r["case_number"] for r in rows) == ["NPF-000505617", "NPF-004550699"]
 
 
@@ -265,179 +272,44 @@ async def test_worker_crash_mid_file_resumes_without_duplicates(env: dict[str, A
     assert duplicates == []
 
 
-# ---------------------------------------------------------------- assessment + approval
+# ---------------------------------------------------------------- lifecycle on the real server
 
 
-async def start_and_await_approval(
-    env: dict[str, Any], task_queue: str, case_number: str
-) -> tuple[Any, UUID, UUID]:
-    """Start a CaseAssessmentWorkflow; wait until it is parked on an approval."""
-    case_id = (await fetch(env, "SELECT id FROM cases WHERE case_number = $1", case_number))[0][
+async def test_a_pending_lifecycle_approval_survives_a_worker_restart(env: dict[str, Any]) -> None:
+    case_id = (await fetch(env, "SELECT id FROM cases WHERE case_number = 'SYN-00002'"))[0]["id"]
+    attorney = (await fetch(env, "SELECT id FROM users WHERE email = 'attorney@example.com'"))[0][
         "id"
     ]
-    handle = await env["client"].start_workflow(
-        CaseAssessmentWorkflow.run,
-        AssessCaseInput(case_id=case_id),
-        id=f"assess-test-{uuid4().hex}",
-        task_queue=task_queue,
-    )
-    async with asyncio.timeout(30):
-        while (progress := await handle.query(CaseAssessmentWorkflow.progress)).stage != (  # noqa: ASYNC110
-            "awaiting_approval"
-        ):
-            await asyncio.sleep(0.2)
-    assert progress.pending_approval_id is not None
-    return handle, progress.pending_approval_id, case_id
-
-
-async def reviewer(env: dict[str, Any], email: str) -> UUID:
-    return (await fetch(env, "SELECT id FROM users WHERE email = $1", email))[0]["id"]
-
-
-async def decide(env: dict[str, Any], approval_id: UUID, email: str, decision: str, notes=None):  # type: ignore[no-untyped-def]
-    return await submit_decision(
-        env["client"],
-        env["db"],
-        approval_id=approval_id,
-        reviewer_user_id=await reviewer(env, email),
-        decision=decision,  # type: ignore[arg-type]
-        notes=notes,
-    )
-
-
-async def test_approval_executes_the_action_after_rechecks(env: dict[str, Any]) -> None:
-    set_model_override("case_assessment", fake_model(action="place_on_hold")[0])
     task_queue = f"durable-{uuid4().hex[:8]}"
+
+    async def progress_until(handle: Any, state: str) -> Any:
+        async with asyncio.timeout(60):
+            while (p := await handle.query(CaseLifecycleWorkflow.progress)).state != state:  # noqa: ASYNC110
+                await asyncio.sleep(0.3)
+        return p
+
     async with worker(env, task_queue):
-        handle, approval_id, case_id = await start_and_await_approval(env, task_queue, "SYN-00002")
-        # Waiting: nothing executed yet.
-        assert await fetch(env, "SELECT 1 FROM case_holds WHERE case_id = $1", case_id) == []
-        recorded = await decide(env, approval_id, "attorney@example.com", "approve", "Agreed.")
-        assert recorded.status == "approved"
-        result = await handle.result()
-        await replay_all(env["client"], handle.id)
-
-    assert result.outcome == "executed"
-    hold = (await fetch(env, "SELECT * FROM case_holds WHERE case_id = $1", case_id))[0]
-    assert hold["hold_type"] == "agent_proposed_hold"
-    assert list(hold["restricted_capabilities"]) == [
-        "file_lawsuit", "contact_consumer", "default_judgment"
-    ]  # fmt: skip
-    approval = (await fetch(env, "SELECT * FROM approvals WHERE id = $1", approval_id))[0]
-    assert approval["status"] == "approved" and approval["decided_at"] is not None
-    assert approval["reviewer_user_id"] == await reviewer(env, "attorney@example.com")
-    task = (await fetch(env, "SELECT status FROM agent_tasks WHERE id = $1", result.task_id))[0]
-    assert task["status"] == "completed"
-
-
-async def test_rejection_never_executes(env: dict[str, Any]) -> None:
-    set_model_override("case_assessment", fake_model(action="place_on_hold")[0])
-    task_queue = f"durable-{uuid4().hex[:8]}"
-    async with worker(env, task_queue):
-        handle, approval_id, case_id = await start_and_await_approval(env, task_queue, "SYN-00003")
-        await decide(env, approval_id, "reviewer@example.com", "reject", "Not warranted.")
-        result = await handle.result()
-    assert result.outcome == "rejected"
-    assert await fetch(env, "SELECT 1 FROM case_holds WHERE case_id = $1", case_id) == []
-    task = (await fetch(env, "SELECT status FROM agent_tasks WHERE id = $1", result.task_id))[0]
-    assert task["status"] == "cancelled"
-
-
-async def test_request_changes_reruns_the_agent_with_feedback(env: dict[str, Any]) -> None:
-    seen_feedback: list[bool] = []
-    base, _ = fake_model(action="request_compliance_review")
-
-    def respond(messages, info):  # type: ignore[no-untyped-def]
-        seen_feedback.append(any("Check the balance" in str(m) for m in messages))
-        return base.function(messages, info)  # type: ignore[misc]
-
-    set_model_override("case_assessment", FunctionModel(respond, model_name="fake-feedback"))
-    task_queue = f"durable-{uuid4().hex[:8]}"
-    async with worker(env, task_queue):
-        handle, first_approval, case_id = await start_and_await_approval(
-            env, task_queue, "SYN-00004"
+        handle = await env["client"].start_workflow(
+            CaseLifecycleWorkflow.run,
+            LifecycleInput(case_id=case_id),
+            id=f"lifecycle-test-{uuid4().hex}",
+            task_queue=task_queue,
         )
-        await decide(
-            env, first_approval, "attorney@example.com", "request_changes", "Check the balance"
-        )
-        async with asyncio.timeout(30):
-            while (p := await handle.query(CaseAssessmentWorkflow.progress)).round < 2 or (  # noqa: ASYNC110
-                p.stage != "awaiting_approval"
-            ):
-                await asyncio.sleep(0.2)
-        assert p.pending_approval_id != first_approval
-        await decide(env, p.pending_approval_id, "attorney@example.com", "approve")
-        result = await handle.result()
-
-    assert result.outcome == "executed" and result.rounds == 2
-    assert seen_feedback[-1] is True  # the second run saw the reviewer's feedback
-    tasks = await fetch(
-        env, "SELECT status, input_refs::text AS refs FROM agent_tasks WHERE case_id = $1 "
-        "ORDER BY created_at", case_id,
-    )  # fmt: skip
-    assert [t["status"] for t in tasks] == ["cancelled", "completed"]
-    assert "revision_of_task_id" in tasks[1]["refs"]
-    checks = await fetch(
-        env, "SELECT check_type FROM compliance_checks WHERE case_id = $1", case_id
-    )
-    assert [c["check_type"] for c in checks] == ["agent_requested_review"]
-
-
-async def test_invalid_and_duplicate_decisions_are_refused(env: dict[str, Any]) -> None:
-    set_model_override("case_assessment", fake_model(action="place_on_hold")[0])
-    task_queue = f"durable-{uuid4().hex[:8]}"
-    async with worker(env, task_queue):
-        handle, approval_id, _ = await start_and_await_approval(env, task_queue, "SYN-00005")
-        # An operator may not decide (role), and the workflow keeps waiting.
-        with pytest.raises(PermanentBusinessError, match="lacks a role"):
-            await decide(env, approval_id, "operator@example.com", "approve")
-        progress = await handle.query(CaseAssessmentWorkflow.progress)
-        assert progress.stage == "awaiting_approval"
-        status = (await fetch(env, "SELECT status FROM approvals WHERE id = $1", approval_id))[0]
-        assert status["status"] == "pending"
-
-        await decide(env, approval_id, "attorney@example.com", "approve")
-        await handle.result()
-        # A second decision after the first: refused, nothing changes.
-        with pytest.raises(PermanentBusinessError, match="no longer awaiting"):
-            await decide(env, approval_id, "reviewer@example.com", "reject")
-    approval = (await fetch(env, "SELECT status FROM approvals WHERE id = $1", approval_id))[0]
-    assert approval["status"] == "approved"
-
-
-async def test_active_hold_blocks_an_approved_action(env: dict[str, Any]) -> None:
-    set_model_override("case_assessment", fake_model(action="request_compliance_review")[0])
-    task_queue = f"durable-{uuid4().hex[:8]}"
-    async with worker(env, task_queue):
-        handle, approval_id, case_id = await start_and_await_approval(env, task_queue, "SYN-00006")
-        # A hold restricting this capability appears while the approval is pending.
-        conn = await asyncpg.connect(app_dsn(env["name"]))
-        try:
-            await conn.execute(
-                "INSERT INTO case_holds (case_id, hold_type, restricted_capabilities) "
-                "VALUES ($1, 'manual_hold', ARRAY['request_compliance_review'])",
-                case_id,
-            )
-        finally:
-            await conn.close()
-        await decide(env, approval_id, "attorney@example.com", "approve")
-        result = await handle.result()
-    assert result.outcome == "blocked" and "manual_hold" in result.detail
-    assert await fetch(env, "SELECT 1 FROM compliance_checks WHERE case_id = $1", case_id) == []
-    task = (await fetch(env, "SELECT status FROM agent_tasks WHERE id = $1", result.task_id))[0]
-    assert task["status"] == "blocked"
-
-
-async def test_pending_approval_survives_worker_restart(env: dict[str, Any]) -> None:
-    set_model_override("case_assessment", fake_model(action="place_on_hold")[0])
-    task_queue = f"durable-{uuid4().hex[:8]}"
-    async with worker(env, task_queue):
-        handle, approval_id, case_id = await start_and_await_approval(env, task_queue, "SYN-00001")
-    # No worker at all while the approval is pending: the workflow just waits in Temporal.
+        waiting = await progress_until(handle, "awaiting_approval")
+    # No worker at all while the attorney decides: the workflow just waits in Temporal.
     assert (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
-    async with worker(env, task_queue):  # a new worker
-        await decide(env, approval_id, "attorney@example.com", "approve")
-        result = await asyncio.wait_for(handle.result(), timeout=60)
-    assert result.outcome == "executed"
-    holds = await fetch(env, "SELECT count(*) FROM case_holds WHERE case_id = $1", case_id)
-    assert holds[0][0] == 1  # executed exactly once
+    async with worker(env, task_queue):  # a new worker picks it up
+        await submit_decision(
+            env["client"],
+            env["db"],
+            approval_id=waiting.pending_approval_id,
+            reviewer_user_id=attorney,
+            decision="approve",
+            notes=None,
+        )
+        done = await progress_until(handle, "waiting")  # notice mailed, pre-suit timer running
+        assert done.stage == "pre_suit_collection" and done.waiting_until is not None
+        await replay_all(env["client"], handle.id)
+        await handle.terminate("test done")
+    mails = await fetch(env, "SELECT count(*) FROM communications WHERE case_id = $1", case_id)
+    assert mails[0][0] == 1  # mailed exactly once

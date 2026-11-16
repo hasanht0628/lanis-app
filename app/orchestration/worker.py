@@ -19,7 +19,7 @@ import structlog
 from temporalio.client import Client
 from temporalio.worker import Worker
 
-from app.agents.case_assessment.tools import set_tool_database
+from app.agents.case_tools.tools import set_tool_database
 from app.agents.models import warm_up
 from app.core.config import get_settings
 from app.core.errors import ConfigurationError

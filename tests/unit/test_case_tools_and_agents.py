@@ -1,11 +1,10 @@
-"""Case Assessment Agent pieces that need no database or API."""
+"""Case tools, citation guard, checklist agent guard, model factory, error codes (no DB, no API)."""
 
 from __future__ import annotations
 
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
 from pydantic_ai.exceptions import (
     ContentFilterError,
     ModelAPIError,
@@ -15,45 +14,21 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.anthropic import AnthropicModel
 
-from app.agents.case_assessment.agent import build_instructions, case_read_tools, retrieved_refs
-from app.agents.case_assessment.contracts import (
-    RECOMMENDED_ACTIONS,
-    CaseAssessment,
-    CaseRecord,
-    HoldRecord,
-)
+from app.agents.case_tools.citations import retrieved_refs
+from app.agents.case_tools.contracts import CaseRecord, HoldRecord
+from app.agents.errors import agent_error_code
 from app.agents.models import build_model, build_model_settings, describe_model
+from app.agents.pre_demand.agent import build_instructions, pre_demand_read_tools
 from app.core.config import LlmSettings
 from app.core.errors import ConfigurationError
-from app.services.case_assessment import (
-    AssessmentFailedError,
-    AssessmentUnavailableError,
-    _classify,
-)
-
-
-def test_recommended_action_is_a_fixed_list() -> None:
-    assert RECOMMENDED_ACTIONS == (
-        "request_compliance_review",
-        "request_human_review",
-        "place_on_hold",
-        "insufficient_information",
-    )
-    base = {
-        "summary": "s", "key_facts": [], "missing_information": [], "data_quality_issues": [],
-        "open_questions": [], "confidence": "low", "action_reasoning": "r", "hold_reason": None,
-    }  # fmt: skip
-    CaseAssessment.model_validate({**base, "recommended_action": "place_on_hold"})
-    with pytest.raises(ValidationError):
-        CaseAssessment.model_validate({**base, "recommended_action": "file_lawsuit"})
 
 
 def test_tools_are_read_only_and_take_no_case_id() -> None:
-    assert set(case_read_tools.tools) == {
+    assert set(pre_demand_read_tools.tools) == {
         "get_case", "get_client", "get_account", "get_consumer", "get_case_holds",
         "get_documents", "get_compliance_checks", "get_case_events",
     }  # fmt: skip
-    for name, tool in case_read_tools.tools.items():
+    for name, tool in pre_demand_read_tools.tools.items():
         params = tool.function_schema.json_schema.get("properties", {})
         assert "case_id" not in params, f"{name} must not accept a case id (access boundary)"
 
@@ -61,7 +36,7 @@ def test_tools_are_read_only_and_take_no_case_id() -> None:
 def test_citable_records_come_only_from_tool_returns() -> None:
     case_id, hold_id = uuid4(), uuid4()
     case = CaseRecord(
-        id=case_id, case_number="T-1", lifecycle_stage="intake", status="active",
+        id=case_id, case_number="T-1", lifecycle_stage="scrubs", status="active",
         opened_at="2026-01-01T00:00:00Z", closed_at=None, closure_reason=None,
     )  # fmt: skip
     hold = HoldRecord(
@@ -76,9 +51,9 @@ def test_citable_records_come_only_from_tool_returns() -> None:
     assert retrieved_refs(messages) == {("cases", case_id), ("case_holds", hold_id)}
 
 
-def test_reviewer_feedback_is_added_to_the_instructions() -> None:
+def test_attorney_feedback_is_added_to_the_instructions() -> None:
     assert build_instructions("PROMPT", None) == "PROMPT"
-    assert "Please check the balance" in build_instructions("PROMPT", "Please check the balance")
+    assert "Check the creditor" in build_instructions("PROMPT", "Check the creditor")
 
 
 def test_model_factory_needs_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,20 +77,16 @@ def test_model_factory_builds_configured_claude_model(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize(
-    ("exc", "error_type", "code"),
+    ("exc", "code", "transient"),
     [
-        (ContentFilterError("declined"), AssessmentFailedError, "model_refusal"),
-        (UnexpectedModelBehavior("bad"), AssessmentFailedError, "invalid_output"),
-        (ModelHTTPError(429, "m"), AssessmentUnavailableError, "provider_http_429"),
-        (ModelHTTPError(529, "m"), AssessmentUnavailableError, "provider_http_529"),
-        (ModelHTTPError(400, "m"), AssessmentFailedError, "provider_http_400"),
-        (ModelAPIError("m", "conn reset"), AssessmentUnavailableError, "provider_unavailable"),
-        (RuntimeError("boom"), AssessmentFailedError, "internal_error"),
+        (ContentFilterError("declined"), "model_refusal", False),
+        (UnexpectedModelBehavior("bad"), "invalid_output", False),
+        (ModelHTTPError(429, "m"), "provider_http_429", True),
+        (ModelHTTPError(529, "m"), "provider_http_529", True),
+        (ModelHTTPError(400, "m"), "provider_http_400", False),
+        (ModelAPIError("m", "conn reset"), "provider_unavailable", True),
+        (RuntimeError("boom"), "internal_error", False),
     ],
 )
-def test_failures_are_classified_for_retries(
-    exc: Exception, error_type: type[Exception], code: str
-) -> None:
-    error = _classify(exc)
-    assert isinstance(error, error_type)
-    assert error.error_code == code  # type: ignore[attr-defined]
+def test_failures_are_classified_for_retries(exc: Exception, code: str, transient: bool) -> None:
+    assert agent_error_code(exc) == (code, transient)
