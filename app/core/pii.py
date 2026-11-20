@@ -31,11 +31,17 @@ class PiiCipher:
         self._aead = AESGCM(key)
 
     def encrypt(self, plaintext: str) -> bytes:
-        nonce = os.urandom(_NONCE_BYTES)
-        return _VERSION + nonce + self._aead.encrypt(nonce, plaintext.encode(), _VERSION)
+        return self.encrypt_bytes(plaintext.encode())
 
     def decrypt(self, blob: bytes) -> str:
+        return self.decrypt_bytes(blob).decode()
+
+    def encrypt_bytes(self, plaintext: bytes) -> bytes:
+        nonce = os.urandom(_NONCE_BYTES)
+        return _VERSION + nonce + self._aead.encrypt(nonce, plaintext, _VERSION)
+
+    def decrypt_bytes(self, blob: bytes) -> bytes:
         if blob[:2] != _VERSION:
             raise ValueError("Unknown PII ciphertext version")
         nonce, body = blob[2 : 2 + _NONCE_BYTES], blob[2 + _NONCE_BYTES :]
-        return self._aead.decrypt(nonce, body, _VERSION).decode()
+        return self._aead.decrypt(nonce, body, _VERSION)

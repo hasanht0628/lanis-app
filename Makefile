@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -78,6 +78,14 @@ load-rules: ## Load rules/*.yaml into policy_rules (changed rules -> new version
 
 load-workflows: ## Validate + load workflow_definitions/*.yaml (changed definitions -> new versions)
 	uv run python scripts/load_workflows.py
+
+load-templates: ## Validate + load document_templates/ (changed files -> new versions), e.g. `make load-templates by=attorney@example.com`
+	@test -n "$(by)" || (echo "usage: make load-templates by=<attorney email>" && exit 2)
+	uv run python scripts/load_templates.py --by "$(by)"
+
+render-template: ## Preview a template as PDF with the synthetic sample case, e.g. `make render-template id=L01 [client=bank_of_america] [scenario=attorney_copy,boa]`
+	@test -n "$(id)" || (echo "usage: make render-template id=L01 [client=<id>] [scenario=a,b] [out=file.pdf]" && exit 2)
+	uv run python scripts/render_template.py "$(id)" $(if $(client),--client "$(client)",) $(if $(scenario),--scenario "$(scenario)",) $(if $(out),--out "$(out)",)
 
 psql: ## Open psql on the app database
 	docker compose exec postgres psql -U lanis -d lanis

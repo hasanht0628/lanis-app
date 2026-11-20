@@ -111,6 +111,9 @@ class Settings(BaseSettings):
     # Local object storage (documents, vendor responses), encrypted with PII_ENCRYPTION_KEY.
     # Interim until S3 + KMS.
     storage_dir: Path = PROJECT_ROOT / ".data" / "objects"
+    # Gotenberg (compose service): turns filled document templates into PDFs.
+    gotenberg_url: str = "http://localhost:3000"
+    gotenberg_timeout_seconds: float = Field(default=60.0, gt=0)
 
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)  # type: ignore[arg-type]
     temporal: TemporalSettings = Field(default_factory=TemporalSettings)

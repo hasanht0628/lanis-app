@@ -51,4 +51,6 @@ step "Loading firm rules"
 uv run python scripts/load_rules.py
 step "Loading workflow definitions"
 uv run python scripts/load_workflows.py
+step "Loading document templates (approved by the synthetic seed attorney)"
+uv run python scripts/load_templates.py --by attorney@example.com
 ok "Done"

@@ -21,10 +21,11 @@ later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2
 | Phase | What you get | Try it |
 |---|---|---|
 | 1 - Platform | One-command local setup: Postgres, self-hosted Temporal, API, worker; durable demo workflow | `make smoke` |
-| 2 - Database | The V1.2 schema (35 tables + `workflow_definitions`), migrations, DB-level guard rails, synthetic seed data | `make psql` |
+| 2 - Database | The V1.2 schema (35 tables + `workflow_definitions` + 2 document-template tables), migrations, DB-level guard rails, synthetic seed data | `make psql` |
 | 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
 | 4 - Durable execution | Intake and case lifecycles run as Temporal workflows (crash-safe, retries, encrypted payloads); approvals wait durably for the right person | `make worker` |
 | 4b - Case lifecycle | Editable, versioned workflow definitions run by one generic Temporal workflow: stages 01-04 (intake → scrubs → attorney pre-demand review → validation notice) + the pre-suit wait, holds at any stage, fake vendors | `make lifecycle case=SYN-00002` |
+| 4c - Document templates | The firm's 56 Ohio letter/court templates + 15 clients' wording, versioned in the DB (attorney-approved, never edited in place), filled strictly from case data and turned into PDFs by Gotenberg (headless Chromium) - all 62 preview PDFs reproduced exactly | `make render-template id=L01` |
 
 Next: human approvals API (5), Langfuse tracing (6), lifecycle stages 05-11 + real vendors. Later: client/consumer memory layer, web UI, AWS.
 
@@ -96,6 +97,7 @@ make psql                      # look at the results (queries below)
 | What | Where |
 |---|---|
 | Temporal UI | http://localhost:8233 |
+| Gotenberg (HTML → PDF) | http://localhost:3000/health |
 | API docs / health (after `make api`) | http://localhost:8000/docs · http://localhost:8000/health |
 | Postgres | `localhost:5433`, db `lanis`, user `lanis` (password in `.env`) - or `make psql` |
 
@@ -234,6 +236,35 @@ per step), `case_events` (history), `case_holds`, `approvals`, `compliance_check
 `documents`, `communications` + `communication_deliveries`, `integration_operations`,
 `case_deadlines`, `cases.lifecycle_stage`.
 
+## Document templates
+
+The firm's template library lives in [document_templates/](document_templates/): 56 Jinja2 HTML
+templates (22 letters, 28 Ohio court documents, 6 client-only), each client's wording
+(`config/clients/*.json`), Ohio constants, the firm's details, the case-data JSON Schema, a
+synthetic sample case with 10 variant scenarios, and preview PDFs. Index:
+[TEMPLATE_INDEX.md](document_templates/templates/TEMPLATE_INDEX.md).
+
+```bash
+make load-templates by=attorney@example.com    # validate everything, then load changed files as new versions
+make render-template id=L01 client=bank_of_america scenario=attorney_copy,boa   # preview PDF in .data/rendered/
+```
+
+- **Changing a template:** edit the file in `document_templates/`, then `make load-templates
+  by=<attorney>`. The whole package is validated first (manifest vs files, client lists, schema vs
+  samples, every template rendered for every client and scenario - about 1,300 renders); any error
+  and nothing loads. Each changed template or wording file becomes a new version in
+  `document_templates`; only an active attorney can approve one (database trigger), versions are
+  never edited or deleted. New documents use the newest version immediately; documents already
+  made keep theirs.
+- **Making a document** (`app/services/documents.py`): case data in the schema's shape → strict
+  render (client allowed, data matches the schema, no missing values, no unfilled `[Insert …]`
+  wording) → PDF via Gotenberg → encrypted file → `documents` row + `document_template_uses` (the
+  exact template, firm, state, client and schema versions) + a `document.generated` event.
+- **Which client wording a case uses:** `clients.config.document_settings` (e.g.
+  `bank_of_america`); default `default`.
+- **Firm details:** `document_templates/config/firm.json` (copy of `firm.example.json`). Until it
+  exists the example firm is used, which is refused outside local/test.
+
 ## Agents and models
 
 - Two agents, both tied to a lifecycle step: the **Notes Extraction Agent** (intake; reads only
@@ -272,11 +303,12 @@ SELECT rule_key, version, status, parameters FROM policy_rules ORDER BY rule_key
 ## Commands
 
 ```bash
-make up / down          # start / stop Postgres + Temporal (data kept); `colima stop` frees the VM
+make up / down          # start / stop Postgres + Temporal + Gotenberg (data kept); `colima stop` frees the VM
 make api / worker       # FastAPI on :8000 / Temporal worker
 make migrate | seed | load-rules | load-agents | load-workflows
+make load-templates by=<attorney> | render-template id=L01
 make lifecycle | case-status | case-event | release-hold | resume
-make reset-db           # recreate the app DB, migrate, seed, load rules + workflows (Temporal kept)
+make reset-db           # recreate the app DB, migrate, seed, load rules + workflows + templates (Temporal kept)
 make reset-all          # wipe ALL local data and start fresh
 make test               # unit + workflow tests (no Docker, no API calls)
 make test-integration   # against running services; schema tests use throwaway lanis_scratch_* DBs
@@ -307,15 +339,16 @@ app/
   main.py            FastAPI app factory
   core/              config (env-driven), error types, SSN encryption (pii.py)
   observability/     structured logging + PII redaction
-  db/                SQLAlchemy base, async session; models/ = the 36 tables
+  db/                SQLAlchemy base, async session; models/ = the 38 tables
   agents/            PydanticAI agents: models.py (provider switch), notes_extraction/, pre_demand/,
                      case_tools/ (read-only case tools + citation guard)
   lifecycle/         workflow definition format + validation, catalog of step building blocks, loading
   integrations/      vendor adapters (fakes for dev)
   storage/           encrypted object storage (local files now, S3 later)
+  documents/         document templates: read/validate the package, render (Jinja2), PDF (Gotenberg)
   intake/            placement files: parser, data checks, decision engine (deterministic)
   rules/             policy_rules loading + versioning
-  services/          intake, lifecycle (+ steps), approvals, role assignment
+  services/          intake, lifecycle (+ steps), approvals, documents, role assignment
   api/               routes, dependencies, middleware, error handlers
   orchestration/     Temporal client, worker, registry, interceptors
   workflows/         deterministic workflow code; contracts/ = payload models
@@ -323,7 +356,8 @@ app/
 rules/               firm rules to edit (YAML) -> `make load-rules`
 workflow_definitions/ case lifecycles to edit (YAML) -> `make load-workflows`
 agents/              agent prompts (YAML) -> `make load-agents`
-templates/           locked, versioned document templates
+document_templates/  the firm's letter/court templates + client wording -> `make load-templates`
+templates/           old placeholder validation notice (replaced by L01 in the next step)
 docs/                V1.2 design inputs, canonical schema + decisions, test placement files
 migrations/          Alembic
 deploy/              Postgres init + Temporal schema/namespace scripts for compose

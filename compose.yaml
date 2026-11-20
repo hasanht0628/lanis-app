@@ -1,4 +1,5 @@
-# Local development services: Postgres (+pgvector) and a Temporal server with its UI.
+# Local development services: Postgres (+pgvector), a Temporal server with its UI, and Gotenberg
+# (HTML -> PDF for document templates).
 #
 #   make up      start everything and wait until healthy
 #   make down    stop (data is kept in the postgres-data volume)
@@ -127,6 +128,33 @@ services:
       resources:
         limits:
           memory: 256m
+
+  # ------------------------------------------------------------------ Gotenberg (HTML -> PDF)
+  # Headless Chromium behind an HTTP API: the worker posts a filled template's HTML and gets the
+  # PDF back. Chromium is the engine the template previews were made with, so output matches.
+  # JavaScript is off and Chromium may load nothing but the posted files, so a rendered letter
+  # cannot fetch anything from the network. Consumer data never leaves this container.
+  gotenberg:
+    image: gotenberg/gotenberg:8.40.0-chromium
+    restart: unless-stopped
+    command:
+      - gotenberg
+      - --api-timeout=60s
+      - --chromium-disable-javascript=true
+      - --chromium-allow-list=^file:///tmp/.*
+      - --log-level=warn
+    ports:
+      - "127.0.0.1:${GOTENBERG_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "curl", "--silent", "--fail", "http://localhost:3000/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
 
 volumes:
   postgres-data:

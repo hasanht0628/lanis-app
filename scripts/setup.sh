@@ -69,7 +69,7 @@ uv sync
 ok "Python environment ready (.venv)"
 
 # ------------------------------------------------------------------------------------------
-step "4/6 Starting Postgres + Temporal"
+step "4/6 Starting Postgres + Temporal + Gotenberg"
 scripts/services.sh up
 
 # ------------------------------------------------------------------------------------------
@@ -79,6 +79,7 @@ ok "Migrations applied"
 uv run python scripts/seed.py
 uv run python scripts/load_rules.py
 uv run python scripts/load_workflows.py
+uv run python scripts/load_templates.py --by attorney@example.com
 
 # ------------------------------------------------------------------------------------------
 step "6/6 Smoke test"

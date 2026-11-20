@@ -1,4 +1,5 @@
-"""Module 3 - Documents, communications and the universal inbox (5 tables).
+"""Module 3 - Documents, communications and the universal inbox (5 tables), plus the document
+templates of revision 9 (2 tables: document_templates, document_template_uses).
 
 `integrations` appears on the Module 3 diagram too, but is defined with Module 4
 (litigation.py) where V1.2 adds its client_id. Mirrors docs/ai_law_firm_v1_2_complete_schema.sql.
@@ -10,6 +11,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -74,6 +76,64 @@ class Document(Base):
         """Version 1 of a new family: id and document_family_id are the same UUID."""
         root_id = uuid.uuid4()
         return cls(id=root_id, document_family_id=root_id, version=1, **fields)
+
+
+class DocumentTemplate(Base):
+    """One version of a document template, or of a file that fills templates (revision 9, #45).
+
+    kind: `template` (a letter or court form: entry file + the layouts/partials it uses),
+    `settings` (firm details, state constants or one client's wording) or `schema` (the case-data
+    JSON Schema). Loaded from document_templates/ with `make load-templates`; never edited in
+    place. The newest approved version of a key is the one used; approving needs an attorney
+    (validate_document_template_v12 trigger).
+    """
+
+    __tablename__ = "document_templates"
+    __table_args__ = (
+        CheckConstraint("version > 0", name="document_templates_version_check"),
+        one_of("kind", ("template", "settings", "schema"), name="document_templates_kind_check"),
+        one_of("status", ("draft", "approved", "retired"), name="document_templates_status_check"),
+        UniqueConstraint("template_key", "version"),
+        CheckConstraint(
+            "status = 'draft' OR approved_by_user_id IS NOT NULL", name="document_templates_check"
+        ),
+        Index(
+            "uq_document_templates_current",
+            "template_key",
+            unique=True,
+            postgresql_where=text("status='approved'"),
+        ),
+    )
+
+    id: Mapped[UuidPk]
+    template_key: Mapped[str]
+    version: Mapped[int]
+    kind: Mapped[str]
+    title: Mapped[str]
+    category: Mapped[str | None]
+    jurisdiction: Mapped[str | None]
+    manifest: Mapped[JsonObject]
+    files: Mapped[dict[str, str]] = mapped_column(JSONB)
+    content_sha256: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default=default("draft"))
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        fk("users.id", "fk_document_templates_approved_by")
+    )
+    created_at: Mapped[CreatedAt]
+
+
+class DocumentTemplateUse(Base):
+    """Which template/settings versions produced a generated document (revision 9, #46)."""
+
+    __tablename__ = "document_template_uses"
+    __table_args__ = (Index("idx_document_template_uses_template", "document_template_id"),)
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        fk("documents.id", "fk_document_template_uses_document_id"), primary_key=True
+    )
+    document_template_id: Mapped[uuid.UUID] = mapped_column(
+        fk("document_templates.id", "fk_document_template_uses_template_id"), primary_key=True
+    )
 
 
 class Communication(Base):

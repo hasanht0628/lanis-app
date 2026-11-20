@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start/stop the local Docker services (Postgres + Temporal + Temporal UI).
+# Start/stop the local Docker services (Postgres + Temporal + Temporal UI + Gotenberg).
 #   scripts/services.sh up      start (and start Colima if needed), wait until healthy
 #   scripts/services.sh down    stop and remove containers; data volume is KEPT
 set -euo pipefail
@@ -19,10 +19,12 @@ case "${1:-}" in
     wait_for temporal healthy
     wait_for temporal-namespace completed
     wait_for temporal-ui running
+    wait_for gotenberg healthy
     echo
     ok "Postgres:     localhost:$(env_value POSTGRES_PORT 5433)  (db: lanis)"
     ok "Temporal:     $(env_value TEMPORAL_ADDRESS localhost:7233)"
     ok "Temporal UI:  $(env_value TEMPORAL_UI_URL http://localhost:8233)"
+    ok "Gotenberg:    $(env_value GOTENBERG_URL http://localhost:3000)  (HTML -> PDF)"
     ;;
   down)
     docker compose down

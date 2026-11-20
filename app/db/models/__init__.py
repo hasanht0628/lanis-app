@@ -1,4 +1,4 @@
-"""All ORM models - the 36 business tables of the V1.2 single-firm schema (35 + revision 6).
+"""All ORM models - the 38 business tables of the V1.2 single-firm schema (35 + revisions 6, 9).
 
 Source of truth: docs/ai_law_firm_v1_2_complete_schema.sql (+ docs/schema_decisions_v1_2.md).
 Importing this package registers every table on Base.metadata (Alembic relies on that).
@@ -20,6 +20,8 @@ from app.db.models.communications import (
     Communication,
     CommunicationDelivery,
     Document,
+    DocumentTemplate,
+    DocumentTemplateUse,
     IngestionItem,
     IngestionSource,
 )
@@ -71,6 +73,8 @@ __all__ = [
     "Consumer",
     "CourtActivity",
     "Document",
+    "DocumentTemplate",
+    "DocumentTemplateUse",
     "EventOutbox",
     "IngestionItem",
     "IngestionSource",

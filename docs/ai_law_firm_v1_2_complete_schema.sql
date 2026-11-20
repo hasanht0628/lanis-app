@@ -1,5 +1,6 @@
 -- AI Law Firm V1.2 | Single firm | PostgreSQL 16+ with pgvector
--- Canonical schema: 36 business tables (the 35 V1.2 tables + workflow_definitions, revision 6),
+-- Canonical schema: 38 business tables (the 35 V1.2 tables + workflow_definitions, revision 6,
+-- + document_templates and document_template_uses, revision 9),
 -- derived from V1.1 DDL + finalized V1.2 diagrams/guides.
 -- For a FRESH, EMPTY development database; NOT an in-place ALTER migration.
 -- Embedding: vector(1536) reflects V1.2 docs; verify model dimensionality BEFORE ingesting chunks.
@@ -14,6 +15,7 @@
 -- restricted users.roles, self-rooted document families, updated_at triggers, no pgcrypto
 -- (gen_random_uuid() is built into PostgreSQL 13+).
 -- Revision 6 (schema_decisions_v1_2.md #38): workflow_definitions - versioned case-lifecycle definitions.
+-- Revision 9 (schema_decisions_v1_2.md #45-#47): document_templates + document_template_uses.
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -251,6 +253,30 @@ CREATE TABLE workflow_definitions (
  CHECK (effective_until IS NULL OR effective_from IS NULL OR effective_until > effective_from)
 );
 
+-- Document templates (revision 9, decisions #45-#47): every version of every letter/court template
+-- and of every file that fills them (firm details, state constants, client wording, case-data schema).
+-- Authored in document_templates/ and loaded with `make load-templates`. A version is never edited:
+-- a change is a new version and the newest approved version of a key is the one used. Only an
+-- active attorney can approve a version (validate_document_template_v12).
+CREATE TABLE document_templates (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ template_key text NOT NULL, version int NOT NULL CHECK (version > 0),
+ kind text NOT NULL CHECK (kind IN ('template','settings','schema')),
+ title text NOT NULL, category text, jurisdiction text,
+ manifest jsonb NOT NULL DEFAULT '{}'::jsonb,
+ files jsonb NOT NULL, content_sha256 text NOT NULL,
+ status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','approved','retired')),
+ approved_by_user_id uuid,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE (template_key, version),
+ CHECK (status = 'draft' OR approved_by_user_id IS NOT NULL)
+);
+-- Which template and settings versions produced each generated document.
+CREATE TABLE document_template_uses (
+ document_id uuid NOT NULL, document_template_id uuid NOT NULL,
+ PRIMARY KEY (document_id, document_template_id)
+);
+
 -- DOCUMENTS, CORRESPONDENCE, AND UNIVERSAL INBOX
 CREATE TABLE documents (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -435,6 +461,8 @@ CREATE INDEX idx_payment_provider ON payment_records(provider, provider_payment_
 CREATE INDEX idx_audit_case ON audit_events(case_id, occurred_at DESC);
 CREATE INDEX idx_ops_pending ON integration_operations(status,created_at) WHERE status IN ('pending','reconciliation_required');
 CREATE INDEX idx_workflow_definitions_in_force ON workflow_definitions(workflow_key) WHERE status='approved';
+CREATE UNIQUE INDEX uq_document_templates_current ON document_templates(template_key) WHERE status='approved';
+CREATE INDEX idx_document_template_uses_template ON document_template_uses(document_template_id);
 
 -- Relationships (FKs) reconstructed from the V1.1 SQL and V1.2 ERDs.
 ALTER TABLE accounts ADD CONSTRAINT uq_accounts_id_client UNIQUE (id, client_id);
@@ -517,6 +545,9 @@ ALTER TABLE lawsuits ADD CONSTRAINT fk_lawsuits_assigned_attorney FOREIGN KEY (a
 ALTER TABLE integrations ADD CONSTRAINT fk_integrations_client FOREIGN KEY (client_id) REFERENCES clients(id);
 ALTER TABLE workflow_definitions ADD CONSTRAINT fk_workflow_definitions_client_id FOREIGN KEY (client_id) REFERENCES clients(id);
 ALTER TABLE workflow_definitions ADD CONSTRAINT fk_workflow_definitions_approved_by FOREIGN KEY (approved_by_user_id) REFERENCES users(id);
+ALTER TABLE document_templates ADD CONSTRAINT fk_document_templates_approved_by FOREIGN KEY (approved_by_user_id) REFERENCES users(id);
+ALTER TABLE document_template_uses ADD CONSTRAINT fk_document_template_uses_document_id FOREIGN KEY (document_id) REFERENCES documents(id);
+ALTER TABLE document_template_uses ADD CONSTRAINT fk_document_template_uses_template_id FOREIGN KEY (document_template_id) REFERENCES document_templates(id);
 
 -- Execution scope must match its associated task (when supplied).
 CREATE FUNCTION validate_execution_scope_v12() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -587,6 +618,35 @@ BEGIN
 END $$;
 CREATE TRIGGER documents_approved_immutable_v12 BEFORE UPDATE OR DELETE ON documents
  FOR EACH ROW EXECUTE FUNCTION prevent_approved_document_mutation_v12();
+
+-- Template versions are immutable (only status moves draft -> approved -> retired) and never deleted;
+-- approving one needs an active attorney ("only an attorney can change a template").
+CREATE FUNCTION validate_document_template_v12() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE u record;
+BEGIN
+ IF TG_OP = 'DELETE' THEN
+   RAISE EXCEPTION 'Document template versions cannot be deleted; retire them instead';
+ END IF;
+ IF TG_OP = 'UPDATE' THEN
+   IF (to_jsonb(NEW) - 'status' - 'approved_by_user_id') IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'approved_by_user_id') THEN
+     RAISE EXCEPTION 'Document template versions are immutable; load a new version instead';
+   END IF;
+   IF OLD.status = 'retired' AND NEW.status <> 'retired'
+      OR OLD.status = 'approved' AND NEW.status = 'draft'
+      OR OLD.approved_by_user_id IS NOT NULL AND NEW.approved_by_user_id IS DISTINCT FROM OLD.approved_by_user_id THEN
+     RAISE EXCEPTION 'A template version can only move draft -> approved -> retired';
+   END IF;
+ END IF;
+ IF NEW.status = 'approved' AND (TG_OP = 'INSERT' OR OLD.status = 'draft') THEN
+   SELECT status, roles INTO u FROM users WHERE id = NEW.approved_by_user_id;
+   IF NOT FOUND OR u.status <> 'active' OR NOT (u.roles ? 'attorney') THEN
+     RAISE EXCEPTION 'Only an active attorney can approve a document template version';
+   END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER document_templates_validate_v12 BEFORE INSERT OR UPDATE OR DELETE ON document_templates
+ FOR EACH ROW EXECUTE FUNCTION validate_document_template_v12();
 
 -- Append-only history: case_events and audit_events reject UPDATE, DELETE and TRUNCATE.
 -- Corrections are recorded as new events. A table OWNER can still disable triggers, so production
