@@ -1,0 +1,7 @@
+{# meta: {"id":"L13","title":"Returned Payment Notice","category":"Settlements & payments","audience":"Consumer","clients":"all","use_when":"When a payment is returned unpaid.","review":"Only charge a returned-payment fee if the contract and Ohio law allow it; this template does not include one.","replaces":["Post NSF letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>Your payment of {{ payment.amount }} dated {{ payment.date }} ({{ payment.method }}{% if payment.check_number %}, check number {{ payment.check_number }}{% endif %}) was returned by your bank. The reason given was: {{ payment.return_reason }}. The payment has not been credited to your account.</p>
+{% if settlement.amount %}<p>Your settlement remains in place if a replacement payment is received by {{ payment.replacement_due }}.</p>{% endif %}
+<p>Your current balance is {{ balance.current }}. Please call us at {{ client.phone or firm.phone }}, {{ firm.hours }}, to arrange a replacement payment{% if firm.website %}, or visit {{ firm.website }}{% endif %}.</p>
+{% endblock %}

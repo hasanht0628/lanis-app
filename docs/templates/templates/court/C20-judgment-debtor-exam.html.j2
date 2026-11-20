@@ -1,0 +1,21 @@
+{# meta: {"id":"C20","title":"Motion for Judgment Debtor Examination","category":"Post-judgment","audience":"Court","clients":"all","use_when":"After judgment, when wage and bank searches fail and an attorney decides an examination is worthwhile. Includes the proposed order.","review":"Attorney decides. Firm policy forbids threatening or seeking arrest, capias or contempt; do not ask for a capias if the debtor does not appear without attorney approval and client written authorization.","law":["R.C. 2333.09","R.C. 2333.10","R.C. 2333.12"],"replaces":["Midland Judgment Debtor Exam Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff, the judgment creditor, moves under R.C. 2333.09 for an order requiring Judgment Debtor {{ jdx.debtor_name }} to appear before the Court and answer under oath about the debtor's property, and to bring the documents listed in the proposed order. Judgment was entered against the debtor on {{ judgment.date }}, and {{ judgment.balance }} remains unpaid.</p>
+{% endblock %}
+{% block after %}
+<div class="page-break"></div>
+{% for part in [{"title": "Order for Examination of Judgment Debtor", "note": ""}] %}{% include "_partials/caption.html.j2" %}{% endfor %}
+<p class="body">On Plaintiff's motion, Judgment Debtor {{ jdx.debtor_name }} is ORDERED to appear before this Court at {{ court.address }} on ____________________, at ________ __.m., to answer under oath about the debtor's property, and to bring:</p>
+<ol class="allegations">
+  <li>Pay stubs for the last four pay periods from every employer.</li>
+  <li>Lists or records of vehicles, equipment and other personal property, with any liens on them.</li>
+  <li>Records of stocks, bonds, retirement and investment accounts, and business or partnership interests.</li>
+  <li>Federal and state income tax returns for the four most recent tax years.</li>
+  <li>Statements for every checking, savings and other financial account, and a list of any safe deposit box and its contents.</li>
+  <li>Deeds, leases and land contracts for any real estate the debtor owns or rents.</li>
+</ol>
+<p class="body">Until further order, the judgment debtor shall not transfer or encumber property that is not exempt from execution.</p>
+{% include "_partials/judge_signature.html.j2" %}
+<p class="center" style="margin-top:12pt"><strong>THIS IS A COURT ORDER. YOU MUST COMPLY.</strong></p>
+{% endblock %}

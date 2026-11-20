@@ -1,0 +1,24 @@
+{
+  "id": "midland",
+  "name": "Midland Funding LLC",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "As a result of this settlement, if the amount forgiven on this debt equals or exceeds $600.00 in principal, the IRS may require our client to report the amount forgiven or cancelled on Form 1099-C. You may receive this form for the year in which the settlement is completed. If you want advice about possible tax consequences of this settlement, please consult a tax professional.",
+  "plaintiff_caption_name": "Midland Funding LLC, doing business in Ohio as Midland Funding DE LLC",
+  "plaintiff_caption_c_o_firm": true,
+  "scra_freshness_days": 14,
+  "rules": [
+    "Caption names the plaintiff as 'Midland Funding LLC, doing business in Ohio as Midland Funding DE LLC', c/o the firm's address.",
+    "Use MID01 (complaint: account stated and unjust enrichment) and MID02 (agreed judgment with 5-day acceleration). All other court documents use the standard templates with these caption settings.",
+    "Debt buyer: render letters with account.ownership = debt_buyer.",
+    "Midland supplied its own templates for the complaint, default motion and entry, summary judgment, discovery, consent judgments, reply to counterclaim, debtor exam, post-judgment interrogatories and settlement release. Confirm whether Midland still requires its own versions."
+  ],
+  "client_templates": ["MID01", "MID02"],
+  "source": "WORD/Midland Templates (11 templates), Master Demand/Midland, P&P Midland Supplemental Policy"
+}

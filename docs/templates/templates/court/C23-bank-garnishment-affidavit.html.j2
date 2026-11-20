@@ -1,0 +1,16 @@
+{# meta: {"id":"C23","title":"Affidavit for Garnishment of Property Other Than Personal Earnings (Bank Garnishment)","category":"Garnishment","audience":"Court","clients":"all","use_when":"To garnish a bank account or other property held by a third party. Re-check SCRA and bankruptcy first. A pre-garnishment demand is required unless the court's form or the statute says otherwise; check R.C. 2716.11 and the court's packet.","review":"Attorney signs before a notary. Most Ohio courts use their own combined form (affidavit, order and notice of garnishment, answer of garnishee, notice to judgment debtor of exemptions, request for hearing); use this to fill the creditor's part. Federal benefit deposits are protected by 31 CFR Part 212, which the bank applies.","law":["R.C. 2716.11","R.C. 2716.13","31 CFR Part 212"],"replaces":["g7forms (all court variants)","g7forms_09232024","BNKGARN","G7"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block caption %}{% include "_partials/caption.html.j2" %}<p class="dc-notice">THIS COMMUNICATION IS FROM A DEBT COLLECTOR</p>{% endblock %}
+{% block content %}
+<p class="body">The undersigned, being first sworn or affirmed, states: I am the attorney for the judgment creditor, who obtained or certified a judgment in this Court against the judgment debtor, {{ garnishment.debtor_name }}, whose last known address in our records is {{ consumer.address_1 }}, {{ consumer.city_state_zip }}. The name and address of the person or entity who may have money, property or credits, other than personal earnings, of the judgment debtor in its possession or control is {{ garnishment.garnishee_name }}, {{ garnishment.garnishee_address }} (the "Garnishee"). The property is described as: {{ garnishment.property_description }}.</p>
+<table class="grid">
+  <tr><td>1. Amount of the judgment</td><td class="amount">{{ judgment.amount }}</td></tr>
+  <tr><td>2. Interest at {{ judgment.interest_rate }} per year, through {{ garnishment.computed_through }}</td><td class="amount">{{ judgment.interest_accrued }}</td></tr>
+  <tr><td>3. Court costs, including the cost of this garnishment</td><td class="amount">{{ judgment.court_costs }}</td></tr>
+  <tr><td>4. Less payments received</td><td class="amount">({{ judgment.payments_received }})</td></tr>
+  <tr><td><strong>Total probable amount now due (1 + 2 + 3 &ndash; 4)</strong></td><td class="amount"><strong>{{ judgment.balance }}</strong></td></tr>
+</table>
+<p style="margin:26pt 0 0 3.25in">________________________________<br>{{ attorney.name }} ({{ attorney.bar_no }})<br>Attorney for Judgment Creditor</p>
+{% include "_partials/notary.html.j2" %}
+{% endblock %}
+{% block signature %}{% endblock %}

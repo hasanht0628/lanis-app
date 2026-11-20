@@ -1,0 +1,5 @@
+{# meta: {"id":"C18","title":"Certificate of Service","category":"Lawsuit","audience":"Court","clients":"all","use_when":"With any filing that needs separate proof of service.","review":"The signer must actually serve on the date stated.","law":["Civ.R. 5(B)"],"replaces":["P7"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">I certify that on {{ service_cert.date }} a copy of {{ served_document }} was served by {{ service_cert.method }} on: {% for d in defendants %}{% if d.attorney_name %}{{ d.attorney_name }}, counsel for {{ d.name }}, {{ d.attorney_address }}{% else %}{{ d.name }}, {{ d.address_1 }}, {{ d.city_state_zip }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+{% endblock %}

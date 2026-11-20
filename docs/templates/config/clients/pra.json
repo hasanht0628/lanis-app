@@ -1,0 +1,21 @@
+{
+  "id": "pra",
+  "name": "Portfolio Recovery Associates, LLC",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [
+    {"heading": "Your right to request documents", "text": "You may orally or in writing request copies of documentation relating to your account, including (i) certain original account-level documentation available to Portfolio Recovery Associates, LLC; (ii) a transactional history of the debt since Portfolio Recovery Associates, LLC purchased the debt; (iii) a chronological listing of prior owners of the debt and the date of each transfer of ownership of the debt, beginning at the time of charge-off of the debt; (iv) each bill of sale or other document evidencing transfer of ownership of the debt, beginning at the time of charge-off of the debt; and (v) either (1) a signed document evidencing the opening of the account or (2) original account-level documentation reflecting a purchase or payment. If Portfolio Recovery Associates, LLC sues you under a breach of contract theory, it will provide you the contractual terms and conditions governing the debt within 30 days of effecting service of the complaint."}
+  ],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "As a result of this settlement, if the amount forgiven on this debt equals or exceeds $600.00 in principal, the IRS may require our client to report the amount forgiven or cancelled on Form 1099-C. You may receive this form for the year in which the settlement is completed. If you want advice about possible tax consequences of this settlement, please consult a tax professional.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": ["Debt buyer: render with account.ownership = debt_buyer. The document-request paragraph comes from PRA's regulatory commitments; confirm the current wording with PRA."],
+  "client_templates": [],
+  "source": "RegFLtrs/DEMAND_DB_PRA, DEMAND_DB_ATTY_PRA, Master Nest Forms/PRA_Dispute_Disc, PRA_Pre_Disc"
+}

@@ -1,0 +1,17 @@
+{# meta: {"id":"C26","title":"Stipulation of Settlement and Dismissal Without Prejudice","category":"Closing","audience":"Court; signed by defendant","clients":"all","use_when":"When a pending case settles on a payment plan and the client prefers dismissal now, with consent judgment available if the defendant defaults (the old firm's 'dual' stipulation). Sent with cover letter L20.","review":"Attorney prepares and signs. Check the court accepts this form of stipulation.","law":["Civ.R. 41(A)(1)(b)"],"replaces":["FIA Card Services/PDual"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">The parties stipulate and agree:</p>
+<ol class="allegations">
+  <li>Defendant{% if defendants | length > 1 %}s{% endif %} will pay Plaintiff {{ settlement.amount }} in full settlement of this action, as follows: {% for p in settlement.payments %}{{ p.amount }} by {{ p.due_date }}{% if not loop.last %}; {% endif %}{% endfor %}.</li>
+  <li>This action is dismissed without prejudice under Civ.R. 41(A)(1)(b), each party to bear its own costs{% if stipulation.costs_to %}, except that court costs are to be paid by {{ stipulation.costs_to }}{% endif %}.</li>
+  <li>If Defendant{% if defendants | length > 1 %}s fail{% else %} fails{% endif %} to make any payment within {{ aje.grace_days }} days after it is due, Plaintiff may move to reinstate this action and Defendant{% if defendants | length > 1 %}s consent{% else %} consents{% endif %} to entry of judgment for {{ balance.current }}, less payments made, plus statutory interest from the date of judgment and court costs.</li>
+  <li>When all payments have been made, the settlement is complete and Plaintiff will not refile this claim.</li>
+</ol>
+{% endblock %}
+{% block signature %}
+<table style="width:100%;margin-top:22pt"><tr>
+<td style="width:50%;vertical-align:top">/s/ {{ attorney.name }}<br>{{ attorney.name }} ({{ attorney.bar_no }})<br>{{ firm.name }}<br><em>Attorney for Plaintiff</em></td>
+<td style="vertical-align:top">{% for d in defendants %}________________________________<br>{{ d.name }}, Defendant<br>Date: ______________<br><br>{% endfor %}</td>
+</tr></table>
+{% endblock %}

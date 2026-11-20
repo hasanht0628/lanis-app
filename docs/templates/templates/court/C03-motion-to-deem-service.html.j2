@@ -1,0 +1,14 @@
+{# meta: {"id":"C03","title":"Motion to Deem Service Perfected","category":"Lawsuit","audience":"Court","clients":"all","use_when":"After ordinary-mail service is returned marked 'refused'.","review":"Attorney review and signature.","law":["Civ.R. 4.6(C)","Civ.R. 4.6(D)"],"replaces":["P12"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff asks the Court for an order finding that service of the Summons and Complaint was perfected on Defendant {{ service.party_name }} as of {{ service.ordinary_mail_date }}.</p>
+<h1>Memorandum in Support</h1>
+<p class="body">The Complaint was filed on {{ case.filed_date }}. Certified mail service to {{ service.address_1 }}, {{ service.city_state_zip }} was returned {{ service.certified_result }}. The Clerk then sent the Summons and Complaint by ordinary mail to the same address on {{ service.ordinary_mail_date }}, and that mailing was returned marked "refused." Under Civ.R. 4.6(C), when service is refused the clerk's mailing by ordinary mail completes service, and service is deemed complete as of the date of that mailing. Plaintiff asks the Court to so find.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}
+{% block after %}
+<div class="page-break"></div>
+{% for part in [{"title": "Entry", "note": ""}] %}{% include "_partials/caption.html.j2" %}{% endfor %}
+<p class="body">This matter is before the Court on Plaintiff's Motion to Deem Service Perfected. For good cause shown, the Motion is GRANTED. Service on Defendant {{ service.party_name }} is deemed perfected as of {{ service.ordinary_mail_date }}.</p>
+{% include "_partials/judge_signature.html.j2" %}
+{% endblock %}

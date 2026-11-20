@@ -1,0 +1,22 @@
+{# meta: {"id":"C27","title":"Settlement Agreement and Release","category":"Closing","audience":"Parties (not filed)","clients":"all","use_when":"When a case is settled with a mutual release, typically where the defendant has counterclaims or is represented. Sent with cover letter L20.","review":"Attorney drafts and approves. Client approval required for any release of claims against the client.","replaces":["Midland General Settlement Agreement and Release Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block caption %}<h1>Settlement Agreement and Release</h1>{% endblock %}
+{% block content %}
+<p class="body">This Settlement Agreement and Release is made between {{ plaintiff.name }} ("Plaintiff") and {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} ("Defendant") about the lawsuit filed in the {{ court.name }}, Case No. {{ case.number }} (the "Lawsuit"), and the account ending in {{ account.last4 }} (the "Account").</p>
+<ol class="allegations">
+  <li><strong>Payment.</strong> Defendant will pay Plaintiff {{ settlement.amount }} as follows: {% for p in settlement.payments %}{{ p.amount }} by {{ p.due_date }}{% if not loop.last %}; {% endif %}{% endfor %}.</li>
+  <li><strong>Dismissal.</strong> Within {{ release.dismissal_days }} days after receiving the final payment, Plaintiff will file a dismissal of the Lawsuit with prejudice{% if release.counterclaim %}, and Defendant will dismiss the counterclaim with prejudice{% endif %}, each party to bear its own costs and attorney fees.</li>
+  <li><strong>Release by Defendant.</strong> Defendant releases Plaintiff, {% if account.creditor_original != plaintiff.name %}{{ account.creditor_original }}, {% endif %}their affiliates, and their attorneys, including {{ firm.name }}, from all claims arising from the Account or the Lawsuit, known or unknown, through the date of this Agreement.</li>
+  {% if release.mutual %}<li><strong>Release by Plaintiff.</strong> On receipt of all payments, Plaintiff releases Defendant from all further liability on the Account.</li>{% endif %}
+  <li><strong>Default.</strong> If a payment is not made within {{ aje.grace_days }} days after it is due, Plaintiff may continue the Lawsuit for the full balance less payments made, and Defendant's release in paragraph 3 remains in effect.</li>
+  <li><strong>No admission.</strong> This Agreement is a compromise and is not an admission of liability by any party.</li>
+  <li><strong>Entire agreement.</strong> This is the entire agreement of the parties. It may be signed in counterparts, and electronic or scanned signatures are as effective as originals.</li>
+</ol>
+{% include "_partials/settlement_terms.html.j2" %}
+{% endblock %}
+{% block signature %}
+<table style="width:100%;margin-top:22pt"><tr>
+<td style="width:50%;vertical-align:top">{{ plaintiff.name }}<br>By its attorney:<br><br>________________________________<br>{{ attorney.name }}, {{ firm.name }}<br>Date: ______________</td>
+<td style="vertical-align:top">{% for d in defendants %}________________________________<br>{{ d.name }}<br>Date: ______________<br><br>{% endfor %}{% if release.defense_counsel %}Approved as to form:<br>________________________________<br>{{ release.defense_counsel }}, counsel for Defendant{% endif %}</td>
+</tr></table>
+{% endblock %}

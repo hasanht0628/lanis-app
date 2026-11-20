@@ -1,0 +1,6 @@
+{# meta: {"id":"C12","title":"Satisfaction of Judgment","category":"Closing","audience":"Court","clients":"all","use_when":"After a judgment is paid or settled in full. Old firm standard: prepared within 12 business days of the last payment, signed within 5, filed within 3. Also release any judgment lien (C14) and terminate any garnishment (C28).","review":"Attorney signs.","replaces":["Satisfaction forms"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff {{ plaintiff.name }} states that the judgment entered in this case on {{ judgment.date }} against Defendant{% if defendants | length > 1 %}s{% endif %} {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} has been {{ satisfaction.how }}, and Plaintiff releases the judgment. The Clerk is directed to enter this satisfaction on the record{% if satisfaction.release_garnishment %} and to release any pending garnishment in this case{% endif %}.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

@@ -1,0 +1,30 @@
+{
+  "id": "bank_of_america",
+  "name": "Bank of America, N.A.",
+  "phone": null,
+  "hours": null,
+  "payee": "Bank of America, N.A.",
+  "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": true,
+  "attorney_note": "Your firm previously told Bank of America that it represents the account holder named above on this account, so we are sending this notice to you. Please give it to your client.",
+  "letter_disclosures": ["Bank of America, N.A. is the original and current creditor."],
+  "validation_notice_extra": [],
+  "settlement_terms": "Upon receipt of all required payments, your account will be considered settled and you will not be obligated to pay the remaining balance. The terms of this settlement are final, and we have no obligation to renegotiate them at a later date. You must make all required payments by their agreed upon due dates. Subject to applicable law, payments submitted as a result of this settlement are not eligible for refund at any time, except in rare instances, such as where the total of all payments made exceeds the total amount due under the terms of the settlement.",
+  "credit_reporting": null,
+  "tax_1099c": "There may be tax consequences as a result of a settlement. Please consult a tax professional if you have questions or want advice about any potential tax consequences.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 7,
+  "rules": [
+    "SCRA check must be no more than 7 days old at each key milestone.",
+    "Report a deceased consumer within 24 hours; if either borrower on a joint account is deceased or in bankruptcy, close the account.",
+    "Dismiss every suit within 30 days of the dismissal event (bankruptcy, death, SCRA, final payment); dismiss before closing the account.",
+    "Renew judgments over $1,500 unless hardship or reputational risk; under $1,500 at attorney discretion. Cost to renew is not a factor.",
+    "Validation notice shows the new and previous account numbers (account.previous_number).",
+    "Settlement letters use BOA's settlement terms and 1099-C wording (verify the current wording with BOA).",
+    "Older documents were issued under the name FIA Card Services, N.A.; current accounts use Bank of America, N.A."
+  ],
+  "client_templates": ["BOA01", "BOA02"],
+  "source": "WORD/FIA Card Services, RegFLtrs/DEMAND_Orig_BOA, DEMAND_ORIG_BOA_ATTY, Master Nest Forms/BANA 1099C, BOADisclosure; P&P BOA SOPs"
+}

@@ -1,0 +1,6 @@
+{# meta: {"id":"C13","title":"Request for Certificate of Judgment","category":"Post-judgment","audience":"Clerk of court","clients":"all","use_when":"To create a judgment lien on real property in a county, or to keep a judgment from going dormant (old firm practice: every 4.5 years).","review":"Attorney signs. Confirm the judgment is not satisfied, vacated or stayed and the debtor is not in bankruptcy.","law":["R.C. 2329.02","R.C. 2329.07"],"replaces":["P21","p21forms","Filing Judgment Liens"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">To the Clerk: Please issue {{ cj.copies }} certificate{% if cj.copies != "1" %}s{% endif %} of the judgment entered in this case on {{ judgment.date }} for Plaintiff {{ plaintiff.name }} and against {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} for {{ judgment.amount }}, plus interest at {{ judgment.interest_rate }} per year and court costs of {{ judgment.court_costs }}, for filing with the Clerk of the Court of Common Pleas of {{ judgment.lien_county }} County, Ohio.</p>
+{% if cj.purpose == "renewal" %}<p class="body">This certificate is requested to keep the judgment from becoming dormant under R.C. 2329.07.</p>{% endif %}
+{% endblock %}

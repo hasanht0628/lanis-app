@@ -1,0 +1,16 @@
+{# meta: {"id":"C05","title":"Affidavit as to Military Service","category":"Judgment","audience":"Court","clients":"all","use_when":"With every default judgment motion. Attach the DMDC status report for each defendant.","review":"The signer must have personally run or reviewed the DMDC search. Search must be fresh under firm and client rules.","law":["50 U.S.C. 3931(b)(1)"],"replaces":["p20forms military affidavit","ORG/SCRA Form"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block caption %}{% for part in [{"title": doc.title, "note": "Exhibit 2"}] %}{% include "_partials/caption.html.j2" %}{% endfor %}{% endblock %}
+{% block content %}
+{% include "_partials/venue_ss.html.j2" %}
+<p class="body">{{ scra_affiant.name }}, being first duly sworn, states:</p>
+<ol class="allegations">
+  <li>I am {{ scra_affiant.title }} with {{ firm.name }}, counsel for Plaintiff, and I have personal knowledge of the facts in this affidavit.</li>
+  <li>On {{ military.search_date }}, I searched the Department of Defense Manpower Data Center (DMDC) Servicemembers Civil Relief Act website for each Defendant using {{ military.identifiers_used }}.</li>
+  <li>The DMDC status report{% if defendants | length > 1 %}s{% endif %}, attached, show{% if defendants | length == 1 %}s{% endif %} that {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} {% if defendants | length > 1 %}are{% else %}is{% endif %} {{ military.status }}.</li>
+  <li>Based on that search and Plaintiff's records, Defendant{% if defendants | length > 1 %}s are{% else %} is{% endif %} {% if military.status == "not on active duty" %}not {% endif %}in military service as defined in the Servicemembers Civil Relief Act.</li>
+</ol>
+<p style="margin:26pt 0 0 3.25in">________________________________<br>{{ scra_affiant.name }}</p>
+{% include "_partials/notary.html.j2" %}
+{% endblock %}
+{% block signature %}{% endblock %}

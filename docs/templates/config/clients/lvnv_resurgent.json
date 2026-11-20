@@ -1,0 +1,27 @@
+{
+  "id": "lvnv_resurgent",
+  "name": "LVNV Funding, LLC (serviced by Resurgent Capital Services)",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [
+    {"heading": "Privacy Notice", "text": "[Insert the Resurgent Companies' current privacy notice exactly as supplied by Resurgent. The old firm's version listed the Resurgent affiliates and described what information is collected, how it is protected, and when it is shared.]"}
+  ],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "As a result of this settlement, if the amount forgiven on this debt equals or exceeds $600.00 in principal, the IRS may require our client to report the amount forgiven or cancelled on Form 1099-C. You may receive this form for the year in which the settlement is completed. If you want advice about possible tax consequences of this settlement, please consult a tax professional.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [
+    "Debt buyer: render with account.ownership = debt_buyer.",
+    "Validation notice must include Resurgent's privacy notice (get the current text from the client).",
+    "Escalated complaints follow Resurgent's special handling requirements.",
+    "Renew judgments only if free, a payment came in within 90 days, or there is a pending execution or known asset; otherwise get preauthorization.",
+    "On recall, LVNV may let the firm keep selected accounts (keeper process)."
+  ],
+  "client_templates": [],
+  "source": "RegFLtrs/DEMAND_DB_LVNV*, P&P Resurgent/LVNV SOPs, Judgment Policy"
+}

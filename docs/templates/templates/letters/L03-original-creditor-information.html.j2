@@ -1,0 +1,8 @@
+{# meta: {"id":"L03","title":"Original Creditor Information","category":"Disputes","audience":"Consumer or consumer's attorney","clients":"all","use_when":"After a written request for the name and address of the original creditor. Collection stays paused until this is mailed.","review":"Staff may send once the template is approved.","law":["15 U.S.C. 1692g(b)"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>You asked for the name and address of the original creditor on this account. That information is:</p>
+<p style="margin-left:0.5in"><strong>{{ account.creditor_original }}</strong><br>{{ account.original_creditor_address }}</p>
+<p>The creditor currently owed is {{ account.creditor_current }}. The current balance is {{ balance.current }}.</p>
+<p>If you have questions, call us at {{ client.phone or firm.phone }}, {{ firm.hours }}, or write to us at the address above.</p>
+{% endblock %}

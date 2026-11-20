@@ -1,0 +1,47 @@
+{# meta: {"id":"L22","title":"Ohio Notice of Court Proceeding to Collect Debt (Pre-Garnishment Demand)","category":"Post-judgment","audience":"Judgment debtor","clients":"all","use_when":"Required before every wage garnishment. Send after judgment and at least 15 but not more than 45 days before filing the garnishment affidavit (C22), by ordinary mail with a certificate of mailing, certified mail, or service through the court.","review":"Attorney approves. The wording is the statutory form in R.C. 2716.02, taken from the old firm's 2024 version. Confirm against the current statute and the federal minimum wage before use.","law":["R.C. 2716.02","R.C. 2716.03(D)","15 U.S.C. 1673"],"replaces":["G1","G1-2","g5forms/payment-61","g5forms/payment-223"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block body_class %} statutory{% endblock %}
+{% block letterhead %}{% endblock %}
+{% block address %}{% endblock %}
+{% block reference %}{% endblock %}
+{% block attorney_line %}{% endblock %}
+{% block greeting %}{% endblock %}
+{% block content %}
+<h1>NOTICE OF COURT PROCEEDING TO COLLECT DEBT</h1>
+<p>Date of mailing: {{ garnishment.demand_mail_date }} by {{ garnishment.demand_method }}</p>
+<p>To: {{ consumer.name }}, {{ consumer.address_1 }}{% if consumer.address_2 %}, {{ consumer.address_2 }}{% endif %}, {{ consumer.city_state_zip }}<br><span class="small">Name and last known residence address of judgment debtor</span></p>
+<p>You owe the undersigned, {{ plaintiff.name }}, the sum of {{ judgment.balance }}, including interest and court costs, for which a judgment was obtained against you or certified in the {{ court.name }} on {{ judgment.date }}, payment of which is hereby demanded.</p>
+<p>If you do not do one of the three things listed below within fifteen days of the date of the mailing of this notice or of its service by the court, we will go to court, unless we are otherwise precluded by law from doing so, and ask that your employer be ordered to withhold money from your earnings until the judgment is paid in full or, if applicable, is paid to a certain extent and to pay the withheld money to the court in satisfaction of your debt. This is called garnishment of personal earnings.</p>
+<p>It is to your advantage to avoid garnishment of personal earnings because the placing of the extra burden on your employer possibly could cause you to lose your job.</p>
+<p><strong>YOU CAN AVOID THE GARNISHMENT BY DOING ONE OF THESE THREE THINGS WITHIN THE FIFTEEN-DAY PERIOD:</strong></p>
+<p>(1) Pay to us the amount due;</p>
+<p>(2) Complete the attached form entitled "Payment to Avoid Garnishment" and return it to us with the payment, if any, shown due on it; or</p>
+<p>(3) Apply to your local municipal or county court or, if you are not a resident of Ohio, to the municipal or county court in whose jurisdiction your place of employment is located, for the appointment of a trustee to receive the part of your earnings that is not exempt from garnishment, and notify us that you have applied for the appointment of a trustee. You will be required to list your creditors, the amounts of their claims, and the amounts due on their claims, and the amount you will then pay to your trustee each payday will be divided among them until the debts are paid off. This can be to your advantage because in the meantime none of those creditors can garnish your wages.</p>
+<p>You also may contact a budget and debt counseling service described in division (D) of section 2716.03 of the Revised Code for the purpose of entering into an agreement for debt scheduling. There may not be enough time to set up such an agreement for debt scheduling in order to avoid a garnishment of your wages based upon this demand for payment, but entering into such an agreement for debt scheduling might protect you from future garnishments of your wages. Under such an agreement for debt scheduling, you will have to regularly pay a portion of your income to the service until the debts subject to the agreement are paid off. This portion of your income will be paid by the service to your creditors who are owed debts subject to the agreement. This can be to your advantage because these creditors cannot garnish your wages while you make your payments to the service on time.</p>
+<table style="margin-top:12pt"><tr>
+  <td>{{ plaintiff.name }}<br>c/o {{ firm.name }}<br>{{ firm.address_1 }}, {{ firm.city_state_zip }}<br>Telephone: {{ client.phone or firm.phone }}<br><span class="small">Name of creditor</span></td>
+  <td><br><br>________________________________________<br><span class="small">Signature of judgment creditor or its agent/attorney</span></td>
+</tr></table>
+<p class="cut">(cut along line) - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -</p>
+<h1>PAYMENT TO AVOID GARNISHMENT</h1>
+<p>To: {{ plaintiff.name }}, c/o {{ firm.name }}, {{ firm.address_1 }}, {{ firm.city_state_zip }}</p>
+<p>To avoid the garnishment of personal earnings of which you have given me notice, I enclose $______________ to apply toward my indebtedness to you. The amount of the payment was computed as follows:</p>
+<table class="grid">
+  <tr><td>1.</td><td>Total amount of indebtedness demanded:</td><td class="amount">(1) $____________</td></tr>
+  <tr><td>2.</td><td>Enter the amount of your personal earnings after deductions required by law, earned by you during the current pay period (but do not enter earnings owed for the pay period exceeding one month in which this demand is received by you):</td><td class="amount">(2) $____________</td></tr>
+  <tr><td>3.</td><td>(A) Enter your type of pay period (weekly, biweekly, semimonthly, monthly): (3A) ____________<br>(B) Enter the date when your pay period ends: (3B) ____________</td><td></td></tr>
+  <tr><td>4.</td><td>Enter an amount equal to 25% of the amount on line 2:</td><td class="amount">(4) $____________</td></tr>
+  <tr><td>5.</td><td>(A) The current federal minimum hourly wage is {{ ohio.federal_minimum_wage }} (to be filled in by judgment creditor). You should use the above figure to complete this portion of the form. If you are paid weekly, enter thirty times the current federal minimum hourly wage; if paid biweekly, enter sixty times the current federal minimum hourly wage; if paid semimonthly, enter sixty-five times the current federal minimum hourly wage; if paid monthly, enter one hundred thirty times the current federal minimum hourly wage: (5A) $____________<br>(B) Enter the amount by which the amount on line 2 exceeds the amount on line 5(A):</td><td class="amount">(5B) $____________</td></tr>
+  <tr><td>6.</td><td>Enter the smallest of the amounts on lines 1, 4, or 5(B). Send this amount to the judgment creditor along with this form after you have signed it.</td><td class="amount">(6) $____________</td></tr>
+</table>
+<p>I certify that the statements contained above are true to the best of my knowledge and belief.</p>
+<table style="margin-top:14pt"><tr><td>________________________________________<br><span class="small">Print name and residence address of judgment debtor</span></td><td>(______) ______________<br><span class="small">Phone number</span></td><td>________________________________<br><span class="small">Signature of judgment debtor</span></td></tr></table>
+<p class="small" style="margin-top:10pt">(To verify that the amount shown on line (2) is a true statement of your earnings, you must either have your employer certify below that the amount shown on line (2) is a true statement of your earnings or you may submit copies of your pay stubs for the two pay periods immediately prior to your receiving this notice.)</p>
+<p>I certify that the amount shown on line (2) is a true statement of the judgment debtor's earnings.</p>
+<table style="margin-top:14pt"><tr><td>________________________________________<br><span class="small">Print name of employer</span></td><td>________________________________________<br><span class="small">Signature of employer or agent</span></td></tr></table>
+<p style="margin-top:10pt">I certify I have attached copies of my pay stubs for the two pay periods immediately prior to my receiving this notice.</p>
+<p style="margin-top:14pt">________________________________________<br><span class="small">Signature of judgment debtor</span></p>
+<p class="small">Our file no. {{ letter.reference }}</p>
+{% endblock %}
+{% block signature %}{% endblock %}
+{% block disclosures %}<p class="collector" style="margin-top:8pt">This communication is from a debt collector. This is an attempt to collect a debt, and any information obtained will be used for that purpose.</p>{% endblock %}

@@ -1,0 +1,7 @@
+{# meta: {"id":"C02","title":"Instructions for Service","category":"Lawsuit","audience":"Clerk of court","clients":"all","use_when":"At filing, and again when certified mail comes back unclaimed (ordinary mail under Civ.R. 4.6(C)) or undeliverable to a newly found address.","review":"Workplace or bailiff service only with supervisor approval (old firm rule).","law":["Civ.R. 4.1","Civ.R. 4.6"],"replaces":["XCERT","XCERT2","XUNCLM","XUNCLM2","B3","B4","g5forms/pre (garnishment service)"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">To the Clerk: Please {% if service.reissue %}re-issue{% else %}issue{% endif %} service of the {{ service.document or "Summons and Complaint" }} filed on {{ service.document_filed_date or case.filed_date }} on {{ service.party_name }} by <strong>{{ service.method }}</strong> at:</p>
+<p style="margin:8pt 0 8pt 1in">{{ service.party_name }}<br>{{ service.address_1 }}<br>{{ service.city_state_zip }}</p>
+{% if service.reason %}<p class="body">{{ service.reason }}</p>{% endif %}
+{% endblock %}

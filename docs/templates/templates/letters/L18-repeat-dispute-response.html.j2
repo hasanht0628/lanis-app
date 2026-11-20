@@ -1,0 +1,6 @@
+{# meta: {"id":"L18","title":"Repeat Dispute – Already Answered","category":"Disputes","audience":"Consumer or consumer's attorney","clients":"all","use_when":"When a new dispute raises nothing new and the firm already mailed a full verification response.","review":"Attorney confirms the new dispute raises no new issue before this is sent; otherwise send L02.","law":["12 CFR 1006.38(d)(2)(ii)"],"replaces":["Amex D10X2R*"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>We received {% if recipient.is_attorney %}your client's{% else %}your{% endif %} request about this account on {{ dispute.received_date }}. We reviewed it and found that we already answered a substantially similar request received on {{ dispute.previous_received_date }}. We mailed our response, with documents about the debt, on {{ dispute.previous_response_date }}.</p>
+<p>Your new request does not include new information, so we are not sending the documents again. If you did not receive our earlier response, or if you have new information or documents about this account, please call us at {{ client.phone or firm.phone }}, {{ firm.hours }}, or write to us at the address above and we will review it.</p>
+{% endblock %}

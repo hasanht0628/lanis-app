@@ -1,0 +1,10 @@
+<div class="sig-block">
+  <p>Respectfully submitted,</p>
+  <p class="line">/s/ {{ attorney.name }}</p>
+  <p>{{ attorney.name }} ({{ attorney.bar_no }})</p>
+  <p>{{ firm.name }}</p>
+  <p>{{ firm.address_1 }}{% if firm.address_2 %}, {{ firm.address_2 }}{% endif %}</p>
+  <p>{{ firm.city_state_zip }}</p>
+  <p>{{ attorney.phone }} | {{ attorney.email }}</p>
+  <p><em>Attorney for {{ party_represented or "Plaintiff" }}</em></p>
+</div>

@@ -1,0 +1,5 @@
+<div class="letterhead">
+  <div class="name">{{ firm.name }}</div>
+  <div class="line">{{ firm.address_1 }}{% if firm.address_2 %}, {{ firm.address_2 }}{% endif %} &nbsp;|&nbsp; {{ firm.city_state_zip }}</div>
+  <div class="line">{{ client.phone or firm.phone }} &nbsp;|&nbsp; {{ firm.hours }}{% if firm.website %} &nbsp;|&nbsp; {{ firm.website }}{% endif %}</div>
+</div>

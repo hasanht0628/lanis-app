@@ -1,0 +1,1603 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "case.schema.json",
+  "title": "Case data for Ohio collection templates",
+  "description": "Data your platform supplies for each document. Format amounts and dates as they should print (for example \"$4,662.07\", \"November 16, 2026\"). The renderer adds firm, ohio, client and doc.",
+  "type": "object",
+  "properties": {
+    "letter": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Date the letter is sent."
+        },
+        "reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Firm's reference number for the account."
+        },
+        "attorney_reviewed": {
+          "type": "boolean",
+          "description": "True only if an attorney personally reviewed this account before this letter. When false, letters print the no-attorney-review statement."
+        },
+        "signer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Name on the signature line: an attorney, or the firm name."
+        },
+        "signer_title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Signer's title; blank when the firm signs."
+        },
+        "mini_miranda_full": {
+          "type": "boolean",
+          "description": "True to print the full 'attempt to collect a debt' statement instead of the short 'from a debt collector' statement."
+        }
+      },
+      "description": "Letter-level settings."
+    },
+    "recipient": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address_1": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address_2": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "city_state_zip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_attorney": {
+          "type": "boolean",
+          "description": "True when writing to the consumer's attorney. Changes wording to 'your client' and adds the representation note on the validation notice."
+        },
+        "is_third_party": {
+          "type": "boolean",
+          "description": "Amex only: true for the 'Option 2 Third Party' version."
+        }
+      },
+      "description": "Who the letter is addressed to: the consumer, the consumer's attorney, or (Amex) an authorized third party."
+    },
+    "consumer": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address_1": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address_2": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "city_state_zip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "The debtor the account belongs to."
+    },
+    "account": {
+      "type": "object",
+      "properties": {
+        "number_masked": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Account number as it may print (truncated)."
+        },
+        "last4": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last four digits (Amex: last five)."
+        },
+        "previous_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Bank of America: previous account number, printed on the validation notice."
+        },
+        "previous_last4": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownership": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "'original' when the creditor issued the account; 'debt_buyer' when it bought it."
+        },
+        "is_judgment": {
+          "type": "boolean",
+          "description": "True when the debt placed for collection is already a judgment."
+        },
+        "creditor_current": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Creditor the debt is owed to now."
+        },
+        "creditor_at_itemization": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Creditor owed on the itemization date (Reg F)."
+        },
+        "creditor_original": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Issuer of the account (the bank, not the store brand on the card)."
+        },
+        "original_creditor_address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invoices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "service_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "amount": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "interest": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "fees": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "payments": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owed": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "description": "Invoice-based accounts (AMC type): one row per invoice. When present, the validation notice prints an invoice table instead of the single itemization."
+        }
+      },
+      "description": "Account facts."
+    },
+    "itemization": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fees": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payments": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Reg F itemization (12 CFR 1006.34(c)(2)). Date is charge-off, last statement, last payment, transaction or judgment date."
+    },
+    "balance": {
+      "type": "object",
+      "properties": {
+        "current": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Current amount of the debt."
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "end_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "End of the validation period (at least 30 days after the consumer receives the notice; firm should add mailing days)."
+        }
+      }
+    },
+    "dispute": {
+      "type": "object",
+      "properties": {
+        "received_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enclosures": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Documents enclosed with a verification response."
+        },
+        "response": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional free-text answer to the specific issues raised (attorney-approved)."
+        },
+        "previous_received_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_response_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Dispute or validation request details."
+    },
+    "cease": {
+      "type": "object",
+      "properties": {
+        "received_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "option": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "'terminate', 'may_invoke' or 'will_invoke' (FDCPA 805(c))."
+        },
+        "remedy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Remedy named in may/will-invoke letters, e.g. 'file a lawsuit to collect the debt'."
+        }
+      }
+    },
+    "settlement": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "percent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offer_expires": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accepted_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "amount": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "due_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "description": "Settlement payment schedule: amount and due_date for each payment."
+        },
+        "first_payment_amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "balance_due": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Amex: settlement amount still owed after the first payment."
+        },
+        "final_due_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "return_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Settlement terms."
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "agreed_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frequency": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "day_of_month": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recurring": {
+          "type": "boolean"
+        }
+      },
+      "description": "Payment plan or agreed judgment payment terms."
+    },
+    "payment": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check_number": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instrument_last4": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "return_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replacement_due": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refund_amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refund_method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Payment details for payment-related letters."
+    },
+    "hardship": {
+      "type": "object",
+      "properties": {
+        "reported_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "documents": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "complaint": {
+      "type": "object",
+      "properties": {
+        "received_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findings": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolution": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contact_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "amex": {
+      "type": "object",
+      "properties": {
+        "response_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "AMX01: 'standard', 'judgment', 'already_fulfilled' or 'remediation'."
+        },
+        "ud_category": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Amex 'UD' document category label, printed in small type at the bottom (blank to omit)."
+        }
+      }
+    },
+    "aje": {
+      "type": "object",
+      "properties": {
+        "return_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grace_days": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Days after a due date before a missed payment is a default under an agreed entry or stipulation."
+        }
+      }
+    },
+    "stipulation": {
+      "type": "object",
+      "properties": {
+        "document_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "return_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payment_due": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "costs_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "court": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Court name as it appears in the caption, e.g. 'Dayton Municipal Court'."
+        },
+        "county": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "division": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Court the case is in."
+    },
+    "case": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "judge": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filed_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_judgment": {
+          "type": "boolean",
+          "description": "True once judgment has been entered."
+        },
+        "defendant_contact": {
+          "type": "boolean",
+          "description": "True if there has been any contact with the defendant; adds a certificate of service to the default motion."
+        },
+        "ordinary_mail_waiver": {
+          "type": "boolean",
+          "description": "True to request ordinary-mail service if certified mail fails (Civ.R. 4.6)."
+        }
+      },
+      "description": "Lawsuit details."
+    },
+    "plaintiff": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Plaintiff (the creditor that owns the claim). Caption name can be overridden by client.plaintiff_caption_name."
+    },
+    "defendant": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "defendants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "address_1": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "city_state_zip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attorney_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attorney_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "description": "Each defendant: name, address, and their attorney if represented."
+    },
+    "attorney": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bar_no": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Attorney of record signing court documents."
+    },
+    "party_represented": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "claim": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Amount sued for."
+        },
+        "interest_rate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Pre-judgment contract interest claimed, or '0%' for none."
+        },
+        "interest_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "judgment_interest_rate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "charge_off_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_payment_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "venue_basis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exhibits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "description": "Exhibits attached to the complaint (Civ.R. 10(D)(1)): label and description."
+        },
+        "bill_of_sale_exhibit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chain_of_title": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "description": "Debt buyer accounts: each transfer, with buyer name and date, in order."
+        },
+        "seller": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purchase_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "post_filing_payments": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "statement_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Midland: 'statement' or 'plaintiff_records' (statement prepared from Midland's electronic records)."
+        },
+        "post_statement_payments": {
+          "type": "boolean"
+        }
+      },
+      "description": "Claim facts for the complaint and judgment."
+    },
+    "judgment": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interest_rate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "court_costs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "balance": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Total probable amount now due (judgment + interest + costs - payments)."
+        },
+        "unpaid_principal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interest_accrued": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payments_received": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prejudgment_interest": {
+          "type": "boolean"
+        },
+        "last_activity_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lien_county": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lien_number": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Judgment facts."
+    },
+    "military": {
+      "type": "object",
+      "properties": {
+        "search_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identifiers_used": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "DMDC search details for the SCRA affidavit."
+    },
+    "affiant": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "employer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "county": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Client's records custodian signing the account affidavit."
+    },
+    "scra_affiant": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "properties": {
+        "defendant_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filed_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quote": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "msj": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "argument": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "counterclaim": {
+      "type": "object",
+      "properties": {
+        "filed_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "responses": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "defenses": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "dismissal": {
+      "type": "object",
+      "properties": {
+        "prejudice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "defendant_only": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "costs_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "satisfaction": {
+      "type": "object",
+      "properties": {
+        "how": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_garnishment": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cj": {
+      "type": "object",
+      "properties": {
+        "copies": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "property": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dismissal_days": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counterclaim": {
+          "type": "boolean"
+        },
+        "mutual": {
+          "type": "boolean"
+        },
+        "defense_counsel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "prior_counsel": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "assignee": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assignment_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "reissue": {
+          "type": "boolean"
+        },
+        "document": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_filed_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "party_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address_1": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "city_state_zip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ordinary_mail_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "certified_result": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "service_cert": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "served_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "discovery": {
+      "type": "object",
+      "properties": {
+        "defendant_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payment_lookback_years": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extra_admissions": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "extra_interrogatories": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "extra_production": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "jdx": {
+      "type": "object",
+      "properties": {
+        "debtor_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "garnishment": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "'wage' or 'bank'."
+        },
+        "debtor_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "debtor_ssn_last4": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "demand_mail_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Date the R.C. 2716.02 notice was mailed (15-45 days before filing the wage affidavit)."
+        },
+        "demand_method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "garnishee_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "garnishee_address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "computed_through": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "property_description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "garnishee_service_method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "debtor_service_method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "special_instructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modified_amount": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "return_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "termination_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_held_funds": {
+          "type": "boolean"
+        }
+      },
+      "description": "Wage or bank garnishment details."
+    }
+  }
+}

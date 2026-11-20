@@ -1,0 +1,12 @@
+{# meta: {"id":"C15","title":"Motion to Revive Dormant Judgment","category":"Post-judgment","audience":"Court","clients":"all","use_when":"When a judgment has gone dormant and the client wants it revived. A firm attorney must be counsel of record first (file C16 if not). Follow up on service in about 60 days.","review":"Attorney decides whether revival is worth it (balance, hardship, cost). Bank of America: renew over $1,500 unless hardship or reputational risk. Resurgent: preauthorization needed unless cost-free, a payment in the last 90 days, or assets found.","law":["R.C. 2325.15","R.C. 2325.17","R.C. 2329.07"],"replaces":["PREVIVE","Preparing a Motion to Revive Judgment"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff {{ plaintiff.name }} moves the Court under R.C. 2325.15 to revive the judgment entered in this case on {{ judgment.date }} against {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} for {{ judgment.amount }}. The judgment became dormant because no execution was issued and no certificate of judgment was filed within the time required by R.C. 2329.07; the last such activity was on {{ judgment.last_activity_date }}. The judgment remains unpaid, and {{ judgment.balance }} is now due.</p>
+<p class="body">Plaintiff asks the Court to issue a conditional order of revivor requiring the judgment debtor{% if defendants | length > 1 %}s{% endif %} to show cause why the judgment should not be revived.</p>
+{% endblock %}
+{% block after %}
+<div class="page-break"></div>
+{% for part in [{"title": "Conditional Order of Revivor", "note": ""}] %}{% include "_partials/caption.html.j2" %}{% endfor %}
+<p class="body">On Plaintiff's motion, the Court ORDERS {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} to show cause, within twenty-eight days after service of this order, why the judgment entered on {{ judgment.date }} should not be revived. If no cause is shown, the judgment shall stand revived for {{ judgment.balance }}, plus costs, without further order.</p>
+{% include "_partials/judge_signature.html.j2" %}
+{% endblock %}

@@ -1,0 +1,8 @@
+<p class="date">{{ letter.date }}</p>
+<div class="address">
+  <p>{{ recipient.name }}</p>
+  {% if recipient.is_attorney and recipient.firm %}<p>{{ recipient.firm }}</p>{% endif %}
+  <p>{{ recipient.address_1 }}</p>
+  {% if recipient.address_2 %}<p>{{ recipient.address_2 }}</p>{% endif %}
+  <p>{{ recipient.city_state_zip }}</p>
+</div>

@@ -1,0 +1,19 @@
+{
+  "id": "wells_fargo",
+  "name": "Wells Fargo Bank, N.A.",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": "This agreement is limited to this account and lawsuit only. Nothing in it applies to or settles any other account, credit line or debt owed to Wells Fargo Bank, N.A., its affiliates, subsidiaries or other divisions, or any such debt assigned to a third party.",
+  "credit_reporting": "Wells Fargo Bank, N.A. will continue to report the status of the account to the credit reporting agencies. We cannot guarantee how this will appear on your credit report. If this is a settlement for less than the full balance, it may not be reported until the settlement is complete.",
+  "tax_1099c": "The Internal Revenue Service requires financial institutions to report forgiveness of debt of $600 or more each year. If you accept this settlement and $600 or more of the principal balance is forgiven, the creditor may be required to report that amount to the IRS. Please contact your tax advisor with any questions.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [],
+  "client_templates": [],
+  "source": "FIA Card Services/d11-FIA and a30 (Wells Fargo clause)"
+}

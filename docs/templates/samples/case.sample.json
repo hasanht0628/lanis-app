@@ -1,0 +1,81 @@
+{
+  "_comment": "Sample case data covering every field any template uses. Your platform builds this object per account/document; firm, ohio, client and doc are added by the renderer. Empty string, false, null or [] means 'not applicable'.",
+  "letter": {
+    "date": "November 16, 2026",
+    "reference": "EL-2026-004512",
+    "attorney_reviewed": false,
+    "signer": "Example Law Group, LLC",
+    "signer_title": "",
+    "mini_miranda_full": false
+  },
+  "recipient": {"name": "Alex Q. Consumer", "firm": "", "address_1": "42 Elm Street", "address_2": "Apt. 3", "city_state_zip": "Dayton, OH 45402", "is_attorney": false, "is_third_party": false},
+  "consumer": {"name": "Alex Q. Consumer", "address_1": "42 Elm Street", "address_2": "Apt. 3", "city_state_zip": "Dayton, OH 45402"},
+  "account": {
+    "number_masked": "xxxx-xxxx-xxxx-1234", "last4": "1234", "previous_number": "", "previous_last4": "",
+    "type": "credit card", "ownership": "original", "is_judgment": false,
+    "creditor_current": "Example Bank, N.A.", "creditor_at_itemization": "Example Bank, N.A.", "creditor_original": "Example Bank, N.A.",
+    "original_creditor_address": "PO Box 1000, Wilmington, DE 19850",
+    "invoices": []
+  },
+  "itemization": {"date": "March 31, 2026", "amount": "$4,812.07", "interest": "$0.00", "fees": "$0.00", "payments": "$150.00"},
+  "balance": {"current": "$4,662.07"},
+  "validation": {"end_date": "December 24, 2026"},
+  "dispute": {"received_date": "November 4, 2026", "enclosures": ["Account statement dated March 31, 2026", "Cardmember agreement"], "response": "", "previous_received_date": "August 2, 2026", "previous_response_date": "August 20, 2026"},
+  "cease": {"received_date": "November 4, 2026", "option": "terminate", "remedy": ""},
+  "settlement": {
+    "amount": "$2,331.04", "percent": "50%", "offer_expires": "December 15, 2026", "accepted_date": "November 4, 2026",
+    "payments": [{"amount": "$1,165.52", "due_date": "November 30, 2026"}, {"amount": "$1,165.52", "due_date": "December 30, 2026"}],
+    "first_payment_amount": "$500.00", "balance_due": "$1,831.04", "final_due_date": "December 30, 2026", "return_by": "November 30, 2026"
+  },
+  "plan": {"agreed_date": "November 4, 2026", "amount": "$200.00", "frequency": "monthly", "first_date": "December 1, 2026", "count": "24", "day_of_month": "1st", "recurring": true},
+  "payment": {"amount": "$150.00", "date": "November 15, 2026", "method": "personal check", "check_number": "1043", "instrument_last4": "6789", "return_reason": "insufficient funds", "replacement_due": "November 30, 2026", "refund_amount": "$37.50", "refund_method": "check enclosed with this letter"},
+  "hardship": {"reported_date": "November 4, 2026", "due_date": "December 4, 2026", "documents": ["Proof of income, such as a benefits letter or recent pay stubs", "A short statement describing the hardship"]},
+  "complaint": {"received_date": "November 4, 2026", "summary": "[Summary of the consumer's concern]", "findings": "[What the review found]", "resolution": "[What the firm is doing about it]", "contact_name": "our Compliance Department"},
+  "amex": {"response_type": "standard", "ud_category": ""},
+  "aje": {"return_by": "November 30, 2026", "grace_days": "15"},
+  "stipulation": {"document_name": "Stipulation of Settlement and Dismissal Without Prejudice", "return_by": "November 30, 2026", "payment_due": "November 30, 2026", "costs_to": ""},
+  "court": {"name": "Dayton Municipal Court", "county": "Montgomery", "division": "Civil Division", "address": "301 W. Third Street, Dayton, OH 45402"},
+  "case": {"number": "2026 CVF 001234", "judge": "Pat Example", "filed_date": "June 1, 2026", "service_date": "June 12, 2026", "service_method": "certified mail", "has_judgment": false, "defendant_contact": true, "ordinary_mail_waiver": true},
+  "plaintiff": {"name": "Example Bank, N.A.", "address": "PO Box 1000, Wilmington, DE 19850"},
+  "defendant": {"name": "Alex Q. Consumer"},
+  "defendants": [{"name": "Alex Q. Consumer", "address_1": "42 Elm Street, Apt. 3", "city_state_zip": "Dayton, OH 45402", "attorney_name": "", "attorney_address": ""}],
+  "attorney": {"name": "Jordan Example", "bar_no": "0099999", "email": "jexample@examplelaw.com", "phone": "(614) 555-0199"},
+  "party_represented": "Plaintiff",
+  "claim": {
+    "principal": "$4,662.07", "interest_rate": "0%", "interest_from": "", "judgment_interest_rate": "",
+    "charge_off_date": "March 31, 2026", "last_payment_date": "January 15, 2026", "venue_basis": "",
+    "exhibits": [{"label": "A", "description": "account statements"}, {"label": "B", "description": "cardmember agreement"}],
+    "bill_of_sale_exhibit": "C", "chain_of_title": [], "seller": "", "purchase_date": "",
+    "post_filing_payments": "", "statement_source": "statement", "post_statement_payments": false
+  },
+  "judgment": {
+    "amount": "$4,662.07", "date": "August 3, 2026", "interest_rate": "0%", "court_costs": "$128.00", "balance": "$4,790.07",
+    "unpaid_principal": "$4,662.07", "interest_accrued": "$0.00", "payments_received": "$0.00", "prejudgment_interest": false,
+    "last_activity_date": "August 3, 2026", "lien_county": "Montgomery", "lien_number": "JL-2026-000777"
+  },
+  "military": {"search_date": "November 10, 2026", "status": "not on active duty", "identifiers_used": "Social Security number and date of birth"},
+  "affiant": {"name": "Casey Records", "employer": "Example Bank, N.A.", "title": "custodian of records", "state": "Delaware", "county": "New Castle"},
+  "scra_affiant": {"name": "Riley Paralegal", "title": "a paralegal"},
+  "answer": {"defendant_name": "Alex Q. Consumer", "filed_date": "July 10, 2026", "quote": "I know I owe this but I lost my job and cannot pay right now."},
+  "msj": {"evidence": ["the Affidavit of Casey Records attached as Exhibit 1", "Defendant's responses to requests for admission attached as Exhibit 2"], "facts": ["[Undisputed fact, with record citation]"], "argument": ["[Argument]"]},
+  "counterclaim": {"filed_date": "July 10, 2026", "responses": ["Plaintiff admits the allegations in paragraph 1.", "Plaintiff denies the allegations in paragraph 2."], "defenses": ["The Counterclaim fails to state a claim upon which relief can be granted."]},
+  "dismissal": {"prejudice": "without", "defendant_only": "", "costs_to": "Plaintiff"},
+  "satisfaction": {"how": "paid in full", "release_garnishment": true},
+  "cj": {"copies": "1", "purpose": "lien"},
+  "release": {"type": "full", "property": "", "dismissal_days": "10", "counterclaim": false, "mutual": true, "defense_counsel": ""},
+  "prior_counsel": {"name": "Prior Attorney", "firm": "Prior Firm LLP"},
+  "assignee": {"name": "Example Receivables, LLC", "assignment_date": "September 1, 2026"},
+  "service": {"reissue": true, "document": "", "document_filed_date": "", "party_name": "Alex Q. Consumer", "method": "ordinary U.S. mail", "address_1": "42 Elm Street, Apt. 3", "city_state_zip": "Dayton, OH 45402", "reason": "Certified mail service was returned unclaimed.", "ordinary_mail_date": "July 1, 2026", "certified_result": "unclaimed"},
+  "service_cert": {"date": "November 16, 2026", "method": "ordinary U.S. mail"},
+  "served_document": "Plaintiff's Notice of Substitution of Counsel",
+  "discovery": {"defendant_name": "Alex Q. Consumer", "payment_lookback_years": "6", "extra_admissions": [], "extra_interrogatories": [], "extra_production": []},
+  "jdx": {"debtor_name": "Alex Q. Consumer"},
+  "garnishment": {
+    "type": "wage", "debtor_name": "Alex Q. Consumer", "debtor_ssn_last4": "", "demand_mail_date": "October 20, 2026", "demand_method": "ordinary U.S. mail with certificate of mailing",
+    "garnishee_name": "Acme Manufacturing Co.", "garnishee_address": "500 Industrial Way, Dayton, OH 45404", "computed_through": "November 16, 2026",
+    "property_description": "checking, savings and money market accounts, certificates of deposit and other deposit accounts",
+    "garnishee_service_method": "certified mail", "debtor_service_method": "ordinary U.S. mail", "special_instructions": "",
+    "modified_amount": "$30.00 per week", "return_by": "November 30, 2026", "order_date": "September 15, 2026",
+    "termination_reason": "the judgment has been paid in full", "release_held_funds": false
+  }
+}

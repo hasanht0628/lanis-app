@@ -1,0 +1,7 @@
+<table class="ref">
+  <tr><td>Re:</td><td>{{ account.creditor_current }}</td></tr>
+  {% if account.creditor_original and account.creditor_original != account.creditor_current %}<tr><td>Original creditor:</td><td>{{ account.creditor_original }}</td></tr>{% endif %}
+  <tr><td>Account:</td><td>{{ account.number_masked }}</td></tr>
+  {% if case.number %}<tr><td>Case:</td><td>{{ plaintiff.name }} v. {{ defendant.name }}, {{ court.name }}, Case No. {{ case.number }}</td></tr>{% endif %}
+  <tr><td>Our reference:</td><td>{{ letter.reference }}</td></tr>
+</table>

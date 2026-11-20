@@ -1,0 +1,12 @@
+{# meta: {"id":"L15","title":"Identity Theft or Fraud Claim – Information Request","category":"Disputes & protected consumers","audience":"Consumer or consumer's attorney","clients":"all","use_when":"When a consumer says the account resulted from identity theft or fraud. Collection stays paused.","review":"Attorney approves the template. Bank of America and Barclays have their own fraud procedures; follow them."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>We received your report on {{ dispute.received_date }} that this account may be the result of identity theft or fraud. We have stopped collection on the account while it is investigated, and we have notified {{ account.creditor_current }}.</p>
+<p>You are not required to send anything, but the following will help the investigation:</p>
+<ul class="bullets">
+  <li>An Identity Theft Report from IdentityTheft.gov, or a police report, if you have one.</li>
+  <li>A description of how you learned about the account and anything you know about how it was opened or used.</li>
+  <li>Any letters or statements you received about the account.</li>
+</ul>
+<p>Please send copies to the address above{% if firm.dispute_email %} or to {{ firm.dispute_email }}{% endif %}. Cross out any full account numbers or Social Security numbers first. We will write to you with the result of the investigation.</p>
+{% endblock %}

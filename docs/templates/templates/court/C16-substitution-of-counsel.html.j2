@@ -1,0 +1,6 @@
+{# meta: {"id":"C16","title":"Notice of Substitution of Counsel","category":"Lawsuit","audience":"Court","clients":"all","use_when":"Before any filing in a case where another firm is still counsel of record for the plaintiff (transferred files, revivals).","review":"Attorney signs. Some courts require the withdrawing counsel's signature or leave of court.","law":["Local rules of the court"],"replaces":["Preparing a Notice of Substitution of Counsel"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">{{ attorney.name }} ({{ attorney.bar_no }}) and {{ firm.name }} are substituted as counsel of record for Plaintiff {{ plaintiff.name }} in place of {{ prior_counsel.name }}{% if prior_counsel.firm %} of {{ prior_counsel.firm }}{% endif %}. Please direct all further notices and filings to the undersigned.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

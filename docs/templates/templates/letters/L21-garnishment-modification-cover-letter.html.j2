@@ -1,0 +1,7 @@
+{# meta: {"id":"L21","title":"Agreed Entry to Modify Garnishment – Cover Letter","category":"Litigation letters","audience":"Consumer (judgment debtor) or their attorney","clients":"all","use_when":"Sends the agreed entry to reduce a wage garnishment (C25) for the debtor's signature.","review":"Attorney prepares and signs.","replaces":["G8","G8-2in","FIA Card Services/G8"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>As we discussed, enclosed is an Agreed Entry to Modify Garnishment of Personal Earnings. It reduces the amount withheld from your wages to {{ garnishment.modified_amount }}.</p>
+<p>Please sign the Agreed Entry above your name and return it to us by {{ garnishment.return_by }}. We will file it, and the court will send a copy to your employer. Until the court approves it, your employer must keep withholding under the existing order.</p>
+<p>If you have questions about the Agreed Entry, please call us at {{ client.phone or firm.phone }}, {{ firm.hours }}.</p>
+{% endblock %}

@@ -1,0 +1,14 @@
+{# meta: {"id":"L06","title":"Settlement Offer","category":"Settlements & payments","audience":"Consumer or consumer's attorney","clients":"all","use_when":"When the client has given settlement authority for the account. Not on cease, disputed, or represented accounts (send to the attorney instead).","review":"Attorney approves the template; the amount must be inside the client's settlement authority.","replaces":["D11 series","Barclays settlement letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>{{ account.creditor_current }} has authorized us to offer to settle this account for <strong>{{ settlement.amount }}</strong>{% if settlement.percent %} ({{ settlement.percent }} of the current balance of {{ balance.current }}){% endif %}.</p>
+{% if settlement.payments | length > 1 %}
+<p>You can pay the settlement in {{ settlement.payments | length }} payments:</p>
+{% include "_partials/payment_schedule.html.j2" %}
+{% else %}
+<p>To accept, payment must be received by <strong>{{ settlement.payments[0].due_date }}</strong>.</p>
+{% endif %}
+<p>This offer is available until {{ settlement.offer_expires }}. We are not obligated to renew it. To accept, call us at {{ client.phone or firm.phone }}, {{ firm.hours }}{% if firm.website %}, or visit {{ firm.website }}{% endif %}.</p>
+<p>When all settlement payments have been received and have cleared, the account will be considered settled and we will send you written confirmation.</p>
+{% include "_partials/settlement_terms.html.j2" %}
+{% endblock %}

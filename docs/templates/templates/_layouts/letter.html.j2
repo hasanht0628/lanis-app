@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ doc.title }} – {{ letter.reference }}</title>
+<style>{% include "_layouts/letter.css" %}</style>
+</head>
+<body class="letter{% block body_class %}{% endblock %}">
+{% block letterhead %}{% include "_partials/letterhead.html.j2" %}{% endblock %}
+{% block address %}{% include "_partials/address_block.html.j2" %}{% endblock %}
+{% block reference %}{% include "_partials/reference_block.html.j2" %}{% endblock %}
+{% block attorney_line %}{% if recipient.is_attorney %}<p class="client-line"><strong>Your client:</strong> {{ consumer.name }}</p>{% endif %}{% endblock %}
+{% block greeting %}<p>Dear {{ recipient.name }}:</p>{% endblock %}
+{% block content %}{% endblock %}
+{% block signature %}{% include "_partials/letter_signature.html.j2" %}{% endblock %}
+{% block disclosures %}{% include "_partials/letter_disclosures.html.j2" %}{% endblock %}
+{% block after %}{% endblock %}
+</body>
+</html>

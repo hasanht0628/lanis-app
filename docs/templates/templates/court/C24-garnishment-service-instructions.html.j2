@@ -1,0 +1,11 @@
+{# meta: {"id":"C24","title":"Instructions for Service of Garnishment","category":"Garnishment","audience":"Clerk of court","clients":"all","use_when":"Filed with a wage or bank garnishment to tell the clerk how to serve the garnishee and the judgment debtor.","review":"Staff may prepare; attorney signs with the garnishment.","replaces":["g5forms/pre","pre-2in","pre-3in","ORG/Pgec","Pgfs"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">To the Clerk of the {{ court.name }}: Please issue the garnishment filed with these instructions and serve it as follows:</p>
+<table class="grid">
+  <tr><th>Party</th><th>Name and address</th><th>Method</th></tr>
+  <tr><td>Garnishee</td><td>{{ garnishment.garnishee_name }}<br>{{ garnishment.garnishee_address }}</td><td>{{ garnishment.garnishee_service_method }}</td></tr>
+  <tr><td>Judgment debtor</td><td>{{ garnishment.debtor_name }}<br>{{ consumer.address_1 }}, {{ consumer.city_state_zip }}</td><td>{{ garnishment.debtor_service_method }}</td></tr>
+</table>
+{% if garnishment.special_instructions %}<p class="body">Special instructions: {{ garnishment.special_instructions }}</p>{% endif %}
+{% endblock %}

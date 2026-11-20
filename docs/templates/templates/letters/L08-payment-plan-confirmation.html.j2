@@ -1,0 +1,13 @@
+{# meta: {"id":"L08","title":"Payment Plan Confirmation","category":"Settlements & payments","audience":"Consumer or consumer's attorney","clients":"all","use_when":"Same day a consumer agrees to pay the full balance over time.","review":"Staff may send once the template is approved.","replaces":["D11-PP1 (pay in full over time)","A30-ltr"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>This letter confirms the payment plan you set up on {{ plan.agreed_date }} to pay the balance of {{ balance.current }}:</p>
+<table class="ref">
+  <tr><td>Payment amount:</td><td>{{ plan.amount }}</td></tr>
+  <tr><td>How often:</td><td>{{ plan.frequency }}</td></tr>
+  <tr><td>First payment:</td><td>{{ plan.first_date }}</td></tr>
+  <tr><td>Number of payments:</td><td>{{ plan.count }}</td></tr>
+  <tr><td>Payment method:</td><td>{{ payment.method }}</td></tr>
+</table>
+<p>You can change the plan, or pay off the balance early, by calling {{ client.phone or firm.phone }}, {{ firm.hours }}. If you cannot make a payment, please call before its due date.</p>
+{% endblock %}

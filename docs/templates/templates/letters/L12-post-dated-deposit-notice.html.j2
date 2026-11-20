@@ -1,0 +1,11 @@
+{# meta: {"id":"L12","title":"Notice of Intent to Deposit Post-Dated Payment","category":"Settlements & payments","audience":"Consumer","clients":"all","use_when":"Before depositing any check or payment dated more than five days ahead. Must reach the consumer not more than 10 and not less than 3 business days before the deposit.","review":"Staff may send once the template is approved. The system should enforce the timing.","law":["15 U.S.C. 1692f(2)"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>This is to let you know that we intend to deposit your post-dated payment on or after <strong>{{ payment.date }}</strong>:</p>
+<table class="ref">
+  <tr><td>Amount:</td><td>{{ payment.amount }}</td></tr>
+  <tr><td>Payment:</td><td>{{ payment.method }}{% if payment.check_number %}, check number {{ payment.check_number }}{% endif %}</td></tr>
+  <tr><td>Deposit date:</td><td>{{ payment.date }}</td></tr>
+</table>
+<p>If you need to change or cancel this payment, please call us before {{ payment.date }} at {{ client.phone or firm.phone }}, {{ firm.hours }}.</p>
+{% endblock %}

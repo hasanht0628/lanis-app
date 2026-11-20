@@ -1,0 +1,8 @@
+{# meta: {"id":"L19","title":"Agreed Judgment Entry – Cover Letter","category":"Litigation letters","audience":"Consumer (defendant) or their attorney","clients":"all","use_when":"Sends a proposed agreed judgment entry (C10) after the defendant agrees in principle to judgment with a payment plan.","review":"Attorney prepares and signs. Always tell the defendant they may consult a lawyer.","replaces":["PAJE-PP","paje-pp (FIA)","PAJEForms cover letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>As we discussed on {{ plan.agreed_date }}, enclosed is a proposed Agreed Judgment Entry for the lawsuit filed by {{ plaintiff.name }}. It provides for judgment of {{ judgment.amount }}, to be paid at {{ plan.amount }} {{ plan.frequency }} beginning {{ plan.first_date }}. As long as payments are made on time, {{ plaintiff.name }} will not garnish wages or bank accounts on the judgment.</p>
+<p>Please read the entry carefully. You may want to talk with a lawyer before signing it. If the terms are acceptable, sign where indicated and return it by <strong>{{ aje.return_by }}</strong> in the enclosed envelope{% if firm.dispute_email %} or by email to {{ firm.dispute_email }}{% endif %}. We will then file it with the court.</p>
+{% if plan.recurring %}<p>You also asked to make your payments automatically. Please sign and return the enclosed payment authorization with the entry.</p>{% endif %}
+<p>If you have questions about the entry, call us at {{ client.phone or firm.phone }}, {{ firm.hours }}.</p>
+{% endblock %}

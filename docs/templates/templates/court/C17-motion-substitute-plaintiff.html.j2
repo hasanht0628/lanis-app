@@ -1,0 +1,12 @@
+{# meta: {"id":"C17","title":"Motion to Substitute Party Plaintiff","category":"Lawsuit","audience":"Court","clients":"all","use_when":"When the claim or judgment is sold or assigned during the case.","review":"Attorney signs; attach the assignment or bill of sale.","law":["Civ.R. 25(C)"],"replaces":["Preparing a Motion for Assignment of Judgment"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">{{ assignee.name }} moves under Civ.R. 25(C) to be substituted as Plaintiff in place of {{ plaintiff.name }}. On {{ assignee.assignment_date }}, {{ plaintiff.name }} assigned its interest in {% if case.has_judgment %}the judgment entered in this case{% else %}the claim in this case{% endif %} to {{ assignee.name }}, as shown by the assignment attached as Exhibit A.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}
+{% block after %}
+<div class="page-break"></div>
+{% for part in [{"title": "Entry", "note": ""}] %}{% include "_partials/caption.html.j2" %}{% endfor %}
+<p class="body">On motion and for good cause shown, {{ assignee.name }} is substituted as Plaintiff in place of {{ plaintiff.name }}, and the caption is amended accordingly.</p>
+{% include "_partials/judge_signature.html.j2" %}
+{% endblock %}

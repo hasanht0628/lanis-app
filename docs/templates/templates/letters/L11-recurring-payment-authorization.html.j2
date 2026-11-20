@@ -1,0 +1,26 @@
+{# meta: {"id":"L11","title":"Recurring Payment Authorization","category":"Settlements & payments","audience":"Consumer","clients":"all","use_when":"Before the first automatic ACH or card payment. Regulation E requires a signed authorization, and the consumer gets a copy.","review":"Have it checked against your payment processor's rules.","law":["12 CFR 1005.10(b)"],"replaces":["D100","FIA Card Services/D100"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block reference %}{% endblock %}
+{% block greeting %}{% endblock %}
+{% block content %}
+<h1>Authorization for Recurring Payments</h1>
+<table class="ref">
+  <tr><td>Account holder:</td><td>{{ consumer.name }}</td></tr>
+  <tr><td>Creditor:</td><td>{{ account.creditor_current }}</td></tr>
+  <tr><td>Our reference:</td><td>{{ letter.reference }}</td></tr>
+</table>
+<p>I authorize {{ firm.name }} to debit the account below for the payments listed, on behalf of {{ account.creditor_current }}.</p>
+<table class="grid">
+  <tr><td>Payment amount</td><td>{{ plan.amount }}</td></tr>
+  <tr><td>Frequency</td><td>{{ plan.frequency }}, on or about the {{ plan.day_of_month }}</td></tr>
+  <tr><td>First payment date</td><td>{{ plan.first_date }}</td></tr>
+  <tr><td>Number of payments</td><td>{{ plan.count }}</td></tr>
+  <tr><td>Pay from</td><td>{{ payment.method }} ending in {{ payment.instrument_last4 }}</td></tr>
+</table>
+<p>&nbsp;</p>
+<p>This authorization stays in effect until the last payment above, or until I cancel it. <strong>I can cancel at any time</strong> by calling {{ client.phone or firm.phone }} or writing to {{ firm.name }}, {{ firm.address_1 }}, {{ firm.city_state_zip }}, at least three business days before a scheduled payment. If the date or amount of a payment changes, I will be told in writing at least 10 days before that payment.</p>
+<p>I confirm I am authorized to use this account. I will receive a copy of this authorization.</p>
+<table style="margin-top:22pt"><tr><td>Signature: ________________________________</td><td>Date: ________________</td></tr><tr><td style="padding-top:8pt">Printed name: {{ consumer.name }}</td><td></td></tr></table>
+{% endblock %}
+{% block signature %}{% endblock %}
+{% block disclosures %}<p class="collector" style="margin-top:14pt">This communication is from a debt collector.</p>{% endblock %}

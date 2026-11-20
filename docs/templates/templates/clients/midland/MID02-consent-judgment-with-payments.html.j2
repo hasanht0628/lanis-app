@@ -1,0 +1,19 @@
+{# meta: {"id":"MID02","title":"Agreed Judgment Entry","category":"Judgment","audience":"Court; signed by defendant","clients":["midland"],"use_when":"Midland accounts where the defendant agrees to judgment with monthly payments. Midland's version accelerates the full balance if a payment is more than five days late and lets Midland file a certificate of judgment and probate claim during the plan.","review":"Attorney prepares and signs; the defendant signs before filing.","replaces":["Midland Templates/Consent Judgment Entry with Payments Template","Consent Judgment Entry Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">By agreement of the parties, judgment is entered for Plaintiff {{ plaintiff.name }} and against Defendant{% if defendants | length > 1 %}s{% endif %} {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} for {{ judgment.amount }}, plus interest at {{ judgment.interest_rate }} per year from the date of judgment, and the costs of this action.</p>
+{% if plan.amount %}
+<p class="body">In satisfaction of this judgment, Plaintiff will accept payments of {{ plan.amount }} by {{ plan.first_date }} and by the same day of each following month until the balance{% if judgment.interest_rate != "0%" %}, interest{% endif %} and court costs are paid in full. Payments shall be made payable to {{ client.payee or firm.payee }}, {{ firm.address_1 }}, {{ firm.city_state_zip }}.</p>
+<p class="body">As long as Defendant does not default, Plaintiff will not execute on this judgment, except that it may file a certificate of judgment with the court of common pleas and, if necessary, a claim with the probate court.</p>
+<p class="body"><strong>IF ANY PAYMENT, OR ANY PART OF A PAYMENT, REMAINS UNPAID FOR FIVE (5) DAYS AFTER ITS DUE DATE, THEN WITHOUT FURTHER ACTION OF THE COURT, THE FULL AMOUNT OF THE JUDGMENT PLUS COURT COSTS AND ACCRUED INTEREST, LESS PAYMENTS MADE, SHALL BECOME IMMEDIATELY DUE AND PAYABLE.</strong></p>
+<p class="body">Plaintiff's acceptance of a late payment does not waive the due date for that payment or any later payment. The Court retains jurisdiction to enforce this entry.</p>
+{% endif %}
+{% endblock %}
+{% block signature %}
+{% include "_partials/judge_signature.html.j2" %}
+<p style="margin-top:14pt"><strong>APPROVED:</strong></p>
+<table style="width:100%;margin-top:18pt"><tr>
+<td style="width:50%;vertical-align:top">/s/ {{ attorney.name }}<br>{{ attorney.name }} ({{ attorney.bar_no }})<br>{{ firm.name }}<br><em>Attorney for Plaintiff</em></td>
+<td style="vertical-align:top">{% for d in defendants %}________________________________<br>{{ d.name }}, Defendant<br>Date: ______________<br><br>{% endfor %}</td>
+</tr></table>
+{% endblock %}

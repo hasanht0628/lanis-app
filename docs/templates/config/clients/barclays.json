@@ -1,0 +1,27 @@
+{
+  "id": "barclays",
+  "name": "Barclays Bank Delaware",
+  "phone": null,
+  "hours": null,
+  "payee": "Barclays Bank Delaware",
+  "payment_methods": null,
+  "account_description": "a credit card",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "This settlement may have tax consequences. If you are uncertain of the tax consequences, consult a tax advisor.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 1,
+  "rules": [
+    "SCRA check within 1 business day of each key milestone and before letters and calls start.",
+    "Barclays has its own requirements for settlement solicitation, agreement and completion letters, call and letter activation at placement, and fraud/ID theft handling (see P&P Barclays policies).",
+    "Put the card product name in account_description (old letters: 'a [product] credit card from Barclays Bank Delaware').",
+    "When the letter goes to the consumer's attorney, the tax sentence should say 'your client' (handle in your wording table)."
+  ],
+  "client_templates": [],
+  "source": "RegFLtrs/DEMAND_Orig_BCUS*, 1099c/barc, BBD-YRL; P&P Barclays policies"
+}

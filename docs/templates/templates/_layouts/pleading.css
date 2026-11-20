@@ -1,0 +1,39 @@
+@page { size: Letter; margin: 1in; }
+* { box-sizing: border-box; }
+body { font-family: "Times New Roman", Times, serif; font-size: 12pt; line-height: 1.25; color: #000; margin: 0; }
+p { margin: 0 0 0; }
+.court-name { text-align: center; font-weight: bold; text-transform: uppercase; margin-bottom: 14pt; }
+.court-name p { margin: 0; }
+table.caption { width: 100%; border-collapse: collapse; margin-bottom: 16pt; }
+table.caption td { vertical-align: top; padding: 0 8pt 6pt 0; }
+table.caption td.parties { width: 52%; border-right: 1px solid #000; border-bottom: 1px solid #000; }
+table.caption td.case { padding-left: 14pt; }
+table.caption p { margin: 0 0 2pt; }
+.role { padding-left: 1.2in; font-style: normal; }
+.versus { padding-left: 0.5in; margin: 6pt 0 !important; }
+.doc-title { font-weight: bold; text-transform: uppercase; margin-top: 8pt !important; }
+h1 { font-size: 12pt; text-align: center; text-transform: uppercase; margin: 12pt 0 8pt; }
+h2 { font-size: 12pt; margin: 12pt 0 6pt; }
+.body p, p.body { line-height: 2; text-indent: 0.5in; text-align: justify; margin: 0; }
+ol.allegations { margin: 0; padding-left: 0; list-style: none; counter-reset: alg; }
+ol.allegations > li { counter-increment: alg; line-height: 2; text-indent: 0.5in; text-align: justify; }
+ol.allegations > li::before { content: counter(alg) ".\00a0\00a0\00a0"; }
+ol.plain { line-height: 1.6; }
+.sig-block { margin: 20pt 0 0 3.25in; }
+.sig-block p { margin: 0; text-indent: 0; line-height: 1.25; }
+.sig-block .line { margin-top: 26pt; }
+.judge { margin-top: 18pt; }
+.judge .line { margin: 30pt 0 0 3.25in; border-top: 1px solid #000; width: 3in; padding-top: 2pt; }
+.service { margin-top: 20pt; }
+.notary { margin-top: 18pt; }
+.notary p { margin: 0 0 4pt; text-indent: 0; }
+.venue p { margin: 0; text-indent: 0; line-height: 1.25; }
+.page-break { break-before: page; }
+.center { text-align: center; }
+.small { font-size: 10pt; }
+.box { border: 1px solid #000; padding: 8pt; margin: 8pt 0; }
+table.grid { border-collapse: collapse; width: 100%; margin: 6pt 0; }
+table.grid td, table.grid th { border: 1px solid #000; padding: 3pt 5pt; text-align: left; vertical-align: top; font-size: 11pt; }
+.amount { text-align: right; white-space: nowrap; }
+.blank { display: inline-block; border-bottom: 1px solid #000; min-width: 1.5in; }
+.dc-notice { font-weight: bold; text-align: center; font-size: 10pt; margin: 4pt 0 10pt; }

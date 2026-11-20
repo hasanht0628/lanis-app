@@ -1,0 +1,6 @@
+{# meta: {"id":"L16","title":"Overpayment Refund","category":"Settlements & payments","audience":"Consumer","clients":"all","use_when":"Promptly after an overpayment is identified and the payment has cleared.","review":"Staff may send once the template is approved."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>Our records show that payments on this account exceeded the amount owed by <strong>{{ payment.refund_amount }}</strong>. We are refunding that amount to you by {{ payment.refund_method }}.</p>
+<p>The balance on this account is $0.00. If you have any questions, please call us at {{ client.phone or firm.phone }}, {{ firm.hours }}.</p>
+{% endblock %}

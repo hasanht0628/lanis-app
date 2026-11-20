@@ -1,0 +1,9 @@
+{# meta: {"id":"L10","title":"Settled in Full Letter","category":"Settlements & payments","audience":"Consumer or consumer's attorney","clients":"all","use_when":"After the last settlement payment has cleared.","review":"Staff may send once the template is approved.","replaces":["SIF letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>We received the final settlement payment on {{ payment.date }}. {{ account.creditor_current }} has received <strong>{{ settlement.amount }}</strong>, the full amount of the agreed settlement. <strong>This account is settled and nothing further is owed on it.</strong></p>
+{% if case.number %}<p>We will file a {% if case.has_judgment %}satisfaction of judgment{% else %}dismissal{% endif %} in Case No. {{ case.number }} in the {{ court.name }} and send you a copy once it is filed.</p>{% endif %}
+{% if client.credit_reporting %}<p>{{ client.credit_reporting }}</p>{% endif %}
+{% if client.tax_1099c %}<p>{{ client.tax_1099c }}</p>{% endif %}
+<p>Please keep this letter for your records.</p>
+{% endblock %}

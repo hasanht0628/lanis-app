@@ -1,0 +1,15 @@
+{# meta: {"id":"L02","title":"Debt Verification Response","category":"Disputes","audience":"Consumer or consumer's attorney","clients":"all","use_when":"After a dispute or validation request. Collection stays paused on the disputed amount until this is mailed.","review":"Attorney reviews the enclosures against the dispute before mailing.","law":["15 U.S.C. 1692g(b)","12 CFR 1006.34(c)(3)"],"replaces":["D10-VOD Forms","BOA Validation"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>We received {% if recipient.is_attorney %}your client's{% else %}your{% endif %} request about this account on {{ dispute.received_date }}. We have reviewed it and are enclosing information about the debt.</p>
+<table class="ref">
+  <tr><td>Creditor currently owed:</td><td>{{ account.creditor_current }}</td></tr>
+  <tr><td>Original creditor:</td><td>{{ account.creditor_original }}</td></tr>
+  <tr><td>Account number:</td><td>{{ account.number_masked }}</td></tr>
+  <tr><td>Current balance:</td><td>{{ balance.current }}</td></tr>
+</table>
+<p><strong>Enclosed</strong></p>
+<ul class="bullets">{% for e in dispute.enclosures %}<li>{{ e }}</li>{% endfor %}</ul>
+{% if dispute.response %}<p>{{ dispute.response }}</p>{% endif %}
+<p>If you still believe this information is wrong, please write to us at the address above and tell us why, or send any documents that support your position.{% if firm.dispute_email %} You can also email {{ firm.dispute_email }}.{% endif %} You can call us at {{ client.phone or firm.phone }}, {{ firm.hours }}.</p>
+{% endblock %}

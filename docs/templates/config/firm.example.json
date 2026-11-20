@@ -1,0 +1,13 @@
+{
+  "_comment": "Your firm's details. Copy to firm.json and fill in. Every template reads these as firm.*",
+  "name": "Example Law Group, LLC",
+  "address_1": "100 Main Street",
+  "address_2": "Suite 400",
+  "city_state_zip": "Columbus, OH 43215",
+  "phone": "(800) 555-0100",
+  "hours": "Monday–Friday, 8:00 a.m. to 8:00 p.m. ET",
+  "dispute_email": "disputes@examplelaw.com",
+  "website": "www.examplelaw.com/pay",
+  "payee": "Example Law Group, LLC IOLTA Trust Account",
+  "payment_methods": "check, money order, debit card or bank account (ACH) at www.examplelaw.com/pay"
+}

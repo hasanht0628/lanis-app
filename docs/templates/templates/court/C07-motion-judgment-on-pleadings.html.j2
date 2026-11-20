@@ -1,0 +1,8 @@
+{# meta: {"id":"C07","title":"Motion for Judgment on the Pleadings","category":"Contested case","audience":"Court","clients":"all","use_when":"After an answer that admits the debt or does not deny it (a 'can't pay' answer), when an attorney decides the pleadings establish the claim.","review":"Attorney decides whether to file. Quote what the defendant actually wrote.","law":["Civ.R. 12(C)"],"replaces":["P55 Forms"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff moves under Civ.R. 12(C) for judgment on the pleadings against Defendant {{ answer.defendant_name }} for {{ claim.principal }}, plus costs.</p>
+<h1>Memorandum in Support</h1>
+<p class="body">The Complaint alleges that Defendant owes {{ claim.principal }} on the Account. In the Answer filed on {{ answer.filed_date }}, Defendant wrote: "{{ answer.quote }}" The Answer does not deny that the debt is owed or dispute the amount. Construing the pleadings in Defendant's favor, there is no material issue of fact, and Plaintiff is entitled to judgment as a matter of law.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

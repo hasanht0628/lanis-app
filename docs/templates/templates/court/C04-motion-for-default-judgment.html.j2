@@ -1,0 +1,22 @@
+{# meta: {"id":"C04","title":"Motion for Default Judgment","category":"Judgment","audience":"Court","clients":"all","use_when":"After the 28-day answer period has run with no answer. First check for any contact, payment, settlement, dispute or pending dismissal. File with C05 (SCRA affidavit) and C06 (proposed entry).","review":"Fresh SCRA check required. Attorney signs. Include the certificate of service if there has been any contact with the defendant.","law":["Civ.R. 12(A)","Civ.R. 55(A)","50 U.S.C. 3931"],"replaces":["P20","p20forms/p20-mot","p20-aff","Midland MDJ"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff moves under Civ.R. 55(A) for default judgment against Defendant{% if defendants | length > 1 %}s{% endif %} {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} for {{ claim.principal }}{% if claim.interest_rate != "0%" %}, plus interest at {{ claim.interest_rate }} per year from {{ claim.interest_from }}{% endif %}, less any payments received after the Complaint was filed, plus court costs.</p>
+<h1>Memorandum in Support</h1>
+<p class="body">Plaintiff filed its Complaint on {{ case.filed_date }}. Defendant{% if defendants | length > 1 %}s were{% else %} was{% endif %} served by {{ case.service_method }} on {{ case.service_date }}. More than twenty-eight days have passed, and no answer or other pleading has been filed. Defendant{% if defendants | length > 1 %}s are{% else %} is{% endif %} not a minor or an incompetent person. The amount owed is supported by the Affidavit attached as Exhibit 1, and the Affidavit as to Military Service attached as Exhibit 2 shows that Defendant{% if defendants | length > 1 %}s are{% else %} is{% endif %} not in military service. Plaintiff is entitled to judgment by default.</p>
+{% endblock %}
+{% block service %}{% if case.defendant_contact %}{% include "_partials/certificate_of_service.html.j2" %}{% endif %}{% endblock %}
+{% block after %}
+<div class="page-break"></div>
+{% for part in [{"title": "Affidavit of Account", "note": "Exhibit 1"}] %}{% include "_partials/caption.html.j2" %}{% endfor %}
+{% include "_partials/venue_ss.html.j2" %}
+<p class="body">{{ affiant.name }}, being first duly sworn, states:</p>
+<ol class="allegations">
+  <li>I am employed by {{ affiant.employer }} as {{ affiant.title }}. I am authorized to make this affidavit for Plaintiff. I have access to and am familiar with the business records for the Account, which were made at or near the time of the events recorded and are kept in the regular course of business.</li>
+  {% if account.ownership == "debt_buyer" %}<li>Plaintiff acquired the Account from {{ claim.seller }} on {{ claim.purchase_date }}. The records of the prior owner{% if claim.chain_of_title | length > 1 %}s{% endif %} were transferred to Plaintiff and incorporated into its records.</li>{% endif %}
+  <li>According to those records, Defendant{% if defendants | length > 1 %}s owe{% else %} owes{% endif %} Plaintiff {{ claim.principal }} on the Account ending in {{ account.last4 }}, after all payments and credits.</li>
+  <li>That amount has not been paid and remains due.</li>
+</ol>
+<p style="margin:26pt 0 0 3.25in">________________________________<br>{{ affiant.name }}</p>
+{% include "_partials/notary.html.j2" %}
+{% endblock %}

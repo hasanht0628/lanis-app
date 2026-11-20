@@ -1,0 +1,10 @@
+{# meta: {"id":"C09","title":"Reply to Counterclaim","category":"Contested case","audience":"Court","clients":"all","use_when":"Within 28 days after a counterclaim is served. Notify the client the same day (direct action procedure).","review":"Attorney writes the response to each paragraph.","law":["Civ.R. 7(A)","Civ.R. 12(A)(2)"],"replaces":["Midland Reply to Counterclaim Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">For its Reply to the Counterclaim filed by Defendant{% if defendants | length > 1 %}s{% endif %} on {{ counterclaim.filed_date }}, Plaintiff states:</p>
+<ol class="allegations">{% for r in counterclaim.responses %}<li>{{ r }}</li>{% endfor %}<li>Plaintiff denies every allegation of the Counterclaim not expressly admitted above.</li></ol>
+<h1>Affirmative Defenses</h1>
+<ol class="allegations">{% for d in counterclaim.defenses %}<li>{{ d }}</li>{% endfor %}</ol>
+<p class="body">WHEREFORE, Plaintiff asks that the Counterclaim be dismissed with prejudice and that judgment be entered for Plaintiff as requested in its Complaint.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

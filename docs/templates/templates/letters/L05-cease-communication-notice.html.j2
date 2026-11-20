@@ -1,0 +1,13 @@
+{# meta: {"id":"L05","title":"Cease Communication – Notice to Consumer","category":"Disputes","audience":"Consumer","clients":"all","use_when":"Optional, after a written request to stop contact or a written refusal to pay. This is the one further letter the law allows.","review":"Attorney review required. Only name a remedy the creditor ordinarily uses and actually intends to invoke.","law":["15 U.S.C. 1692c(c)"],"replaces":["Cease & Desist letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>We received your request on {{ cease.received_date }} asking us to stop communicating with you about this account.</p>
+{% if cease.option == "terminate" %}
+<p>We have stopped our collection efforts on this account and have returned it to {{ account.creditor_current }}.</p>
+{% elif cease.option == "may_invoke" %}
+<p>We will not contact you again about this account except as the law allows. Please be aware that {{ account.creditor_current }} may {{ cease.remedy }}.</p>
+{% else %}
+<p>We will not contact you again about this account except as the law allows. Please be aware that {{ account.creditor_current }} intends to {{ cease.remedy }}.</p>
+{% endif %}
+{% endblock %}
+{% block disclosures %}<p class="collector">This communication is from a debt collector.</p>{% endblock %}

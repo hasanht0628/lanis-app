@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ doc.title }} – {{ case.number }}</title>
+<style>{% include "_layouts/pleading.css" %}</style>
+</head>
+<body class="pleading">
+{% block caption %}{% include "_partials/caption.html.j2" %}{% endblock %}
+{% block content %}{% endblock %}
+{% block signature %}{% include "_partials/attorney_signature.html.j2" %}{% endblock %}
+{% block service %}{% endblock %}
+{% block after %}{% endblock %}
+</body>
+</html>

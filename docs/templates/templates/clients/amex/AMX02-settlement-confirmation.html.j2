@@ -1,0 +1,32 @@
+{# meta: {"id":"AMX02","title":"American Express – Settlement Confirmation with Schedule A","category":"Settlements & payments","audience":"Cardmember, or a third party paying for the cardmember","clients":["amex"],"use_when":"After the first payment on an Amex settlement. Schedule A lists every payment; it is left out when there is only one payment.","review":"Attorney approves the template; the schedule must match the settlement record.","replaces":["Amex Letters/I1-Amex","I1-Amx3","I1AMX*","Templates w-LH/I1-*"],"variants":"recipient.is_third_party switches to the 'Network Partner 3rd Party' wording. amex.ud_category records Amex's UD tracking label."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block reference %}
+<table class="ref"><tr><td>Re:</td><td>American Express account ending in {{ account.last4 }}</td></tr><tr><td>Our reference:</td><td>{{ letter.reference }}</td></tr></table>
+{% endblock %}
+{% block attorney_line %}{% if recipient.is_third_party %}<p class="client-line"><strong>Card Member:</strong> {{ consumer.name }}</p>{% endif %}{% endblock %}
+{% block content %}
+{% if recipient.is_third_party %}
+<p>As we discussed, you have agreed to pay the Full Settlement Amount below as a settlement of the Balance Owed on the American Express account referenced above.{% if settlement.first_payment_amount %} Thank you for the {{ settlement.first_payment_amount }} payment; it is reflected in the amounts below.{% endif %}</p>
+{% else %}
+<p>Thank you for your {{ settlement.first_payment_amount }} payment toward the Balance Owed on your American Express account referenced above. You have agreed to pay the Full Settlement Amount below as settlement of your Balance Owed. This payment is reflected in the amounts below.</p>
+{% endif %}
+<table class="grid">
+  <tr><th class="amount">Balance Owed</th><th class="amount">Full Settlement Amount</th><th class="amount">Settlement Balance Due</th></tr>
+  <tr><td class="amount">{{ balance.current }}</td><td class="amount">{{ settlement.amount }}</td><td class="amount">{{ settlement.balance_due }}</td></tr>
+</table>
+<p>&nbsp;</p>
+<p>This settlement depends on timely payment. We will honor it if:</p>
+<ol><li>We receive the entire Settlement Balance Due by {{ settlement.final_due_date }}{% if settlement.payments | length > 1 %}; and{% else %}.{% endif %}</li>{% if settlement.payments | length > 1 %}<li>Payments are made as listed in Schedule A.</li>{% endif %}</ol>
+<p>If the Full Settlement Amount is not paid on time, collection of the Balance Owed may resume. Other than communications about your payment plan, we will not try to collect the remaining balance while payments are made as agreed. Once the Full Settlement Amount is paid on time, we will make no further attempts to collect the remaining balance.</p>
+<p>If you have any questions, please contact us at {{ client.phone or firm.phone }}, {{ client.hours or firm.hours }}.</p>
+{% endblock %}
+{% block after %}
+{% if settlement.payments | length > 1 %}
+<div class="page-break"></div>
+<h1>Schedule A – Payment Schedule</h1>
+<p>{{ consumer.name }} &nbsp;|&nbsp; American Express account ending in {{ account.last4 }}</p>
+{% include "_partials/payment_schedule.html.j2" %}
+<p>Settlement expiration date: {{ settlement.final_due_date }}</p>
+{% endif %}
+{% if amex.ud_category %}<p class="small" style="margin-top:12pt;color:#555">Amex document category: {{ amex.ud_category }}</p>{% endif %}
+{% endblock %}

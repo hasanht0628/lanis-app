@@ -1,0 +1,17 @@
+{# meta: {"id":"C22","title":"Affidavit for Garnishment of Personal Earnings","category":"Garnishment","audience":"Court","clients":"all","use_when":"To start a wage garnishment, 15 to 45 days after the pre-garnishment notice (L22) was mailed, if the debtor did not pay or return a valid 'Payment to Avoid Garnishment'. Re-check SCRA (no more than 14 days old) and bankruptcy first.","review":"Attorney signs before a notary. Most Ohio courts require their own combined packet (affidavit, order and notice of garnishment, answer of employer, notice to judgment debtor, request for hearing, interim and final reports). Use this template to fill the creditor's part of the court's packet, or file it where the court accepts a separate affidavit. The old firm kept a version of the packet for each court.","law":["R.C. 2716.02","R.C. 2716.03","R.C. 2716.05","R.C. 2716.06"],"replaces":["G5","g5forms (all court variants)","gtestforms"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block caption %}{% for part in [{"title": doc.title, "note": "Date of judgment: " + judgment.date}] %}{% include "_partials/caption.html.j2" %}{% endfor %}<p class="dc-notice">THIS COMMUNICATION IS FROM A DEBT COLLECTOR</p>{% endblock %}
+{% block content %}
+<p class="body">Having first been sworn or affirmed, I state that I am the attorney for the judgment creditor in this case against the judgment debtor named in the caption, {{ garnishment.debtor_name }}{% if garnishment.debtor_ssn_last4 %} (last four digits of Social Security number: {{ garnishment.debtor_ssn_last4 }}){% endif %}; that there is good reason to believe, and I do believe, that the garnishee named below may be an employer of the judgment debtor and may have personal earnings owing to the judgment debtor; that the written demand on the judgment debtor required by section 2716.02 of the Revised Code was made on {{ garnishment.demand_mail_date }}, at least fifteen days and not more than forty-five days before the date of filing this affidavit; that the payment demanded in that written demand has not been made, and a sufficient portion of the payment has not been made to prevent the garnishment of personal earnings as described in that section; and that I have no knowledge of any application by the judgment debtor for the appointment of a trustee, or that the judgment debtor is the subject of a debt scheduling agreement, either of which would preclude the garnishment of the judgment debtor's personal earnings.</p>
+<p class="body"><strong>Garnishee (employer):</strong> {{ garnishment.garnishee_name }}, {{ garnishment.garnishee_address }}</p>
+<table class="grid">
+  <tr><td>Unpaid portion of the judgment</td><td class="amount">{{ judgment.unpaid_principal }}</td></tr>
+  <tr><td>Judgment interest{% if judgment.prejudgment_interest %} and prejudgment interest{% endif %} at {{ judgment.interest_rate }} per year, through {{ garnishment.computed_through }}</td><td class="amount">{{ judgment.interest_accrued }}</td></tr>
+  <tr><td>Court costs</td><td class="amount">{{ judgment.court_costs }}</td></tr>
+  <tr><td>Less payments received</td><td class="amount">({{ judgment.payments_received }})</td></tr>
+  <tr><td><strong>Total probable amount now due</strong></td><td class="amount"><strong>{{ judgment.balance }}</strong></td></tr>
+</table>
+<p style="margin:26pt 0 0 3.25in">________________________________<br>{{ attorney.name }} ({{ attorney.bar_no }})<br>Attorney for Judgment Creditor</p>
+{% include "_partials/notary.html.j2" %}
+{% endblock %}
+{% block signature %}{% endblock %}

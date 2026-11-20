@@ -1,0 +1,19 @@
+{
+  "id": "crown",
+  "name": "Crown Asset Management, LLC",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "As a result of this settlement, if the amount forgiven on this debt equals or exceeds $600.00 in principal, the IRS may require our client to report the amount forgiven or cancelled on Form 1099-C. You may receive this form for the year in which the settlement is completed. If you want advice about possible tax consequences of this settlement, please consult a tax professional.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": ["Debt buyer: render with account.ownership = debt_buyer. Crown's notices named the original creditor using several data fields (creditor plus store/brand); map them into account.creditor_original."],
+  "client_templates": [],
+  "source": "RegFLtrs/DEMAND_DB_CRWN*, DEMAND_2_DB_CRWN"
+}

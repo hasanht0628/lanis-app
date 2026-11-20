@@ -1,0 +1,29 @@
+{
+  "id": "amex",
+  "name": "American Express National Bank",
+  "phone": null,
+  "hours": "Monday–Friday, 8:00 a.m. to 5:00 p.m. ET",
+  "payee": null,
+  "payment_methods": null,
+  "account_description": "an American Express account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": null,
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [
+    "Amex used a dedicated phone line for its accounts (old firm: (866) 574-1181). Put your own dedicated Amex number in 'phone'; until then the firm number is used.",
+    "Validation documents and other communications go only to the address on file; address changes must come from the Basic Card Member or an authorized party.",
+    "Use AMX01 for all validation responses and AMX02 for settlement confirmations. Each has a card-member and third-party version (recipient.is_third_party).",
+    "Amex tracks 'UD' document categories (pre/post-suit, post-judgment after 7 years). Record the category in amex.ud_category; the body text is the same.",
+    "Amex settlement letters carried no 1099-C paragraph; tax_1099c is left empty on purpose.",
+    "Accounts arrived through two networks (ARSI and TrakAmerica); confirm network-specific reporting rules."
+  ],
+  "client_templates": ["AMX01", "AMX02"],
+  "source": "WORD/Amex Letters, Amex Letters/Templates w-LH (incl. Matrix of docs.xlsx), DEMAMX Forms"
+}

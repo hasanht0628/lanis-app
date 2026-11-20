@@ -1,0 +1,7 @@
+{# meta: {"id":"C28","title":"Notice to Terminate Garnishment","category":"Garnishment","audience":"Court; copy to garnishee","clients":"all","use_when":"When a garnishment must stop before it finishes: judgment satisfied, settlement, agreed payment plan, bankruptcy, death or military service.","review":"Attorney signs. File promptly; bankruptcy and military holds are urgent.","law":["R.C. 2716.041"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">The judgment creditor asks the Court to terminate the {{ garnishment.type }} garnishment issued in this case to {{ garnishment.garnishee_name }}{% if garnishment.order_date %} on {{ garnishment.order_date }}{% endif %} and to release the garnishee from that order, because {{ garnishment.termination_reason }}.{% if garnishment.release_held_funds %} Any funds the Clerk holds that have not been paid to the judgment creditor should be returned to the judgment debtor.{% endif %}</p>
+<p class="body">Please send a copy of this notice to the garnishee at {{ garnishment.garnishee_address }}.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

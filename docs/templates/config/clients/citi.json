@@ -1,0 +1,19 @@
+{
+  "id": "citi",
+  "name": "Citibank, N.A.",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "a credit card",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "Citibank, N.A. will report any discharge of indebtedness as required by the Internal Revenue Code and IRS regulations. Please contact your tax advisor if you have any questions.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": ["Store-brand cards: the creditor is Citibank, not the store named on the card (Bryan v. Credit Control)."],
+  "client_templates": [],
+  "source": "1099c/citi"
+}

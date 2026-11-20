@@ -1,0 +1,23 @@
+{
+  "_comment": "Ohio constants used by templates and by your workflow engine. Verify each value against current law before go-live; dates are when the value was last checked.",
+  "state": "Ohio",
+  "federal_minimum_wage": "$7.25",
+  "federal_minimum_wage_checked": "2026-11",
+  "answer_days": 28,
+  "answer_rule": "Civ.R. 12(A)",
+  "service_deadline": "Service within 6 months of filing; one extension, for one year at most (Civ.R. 3(A), firm SOP).",
+  "ordinary_mail_service_rule": "Civ.R. 4.6(C)-(E): refused certified mail → ordinary mail; service complete on the clerk's mailing.",
+  "statute_of_limitations": {
+    "consumer_transaction": "6 years from last charge or payment, whichever is later (R.C. 2305.07, effective June 16, 2021)",
+    "written_contract": "6 years (R.C. 2305.06)",
+    "verbal_contract": "4 years (R.C. 2305.07)",
+    "sale_of_goods": "4 years (R.C. 1302.98)",
+    "note": "From the old firm's 2023 Litigation Practices Policy. Re-verify, including the borrowing statute for out-of-state accounts."
+  },
+  "judgment_interest": "Post-judgment interest at the rate set annually under R.C. 1343.03(A) unless the contract sets another lawful rate; confirm the current year's rate.",
+  "judgment_dormancy": "A judgment becomes dormant if no execution is issued and no certificate of judgment is filed within the period in R.C. 2329.07. Old firm practice: refile a certificate of judgment every 4.5 years. Revive dormant judgments under R.C. 2325.15-.17.",
+  "pre_garnishment_window": "Demand under R.C. 2716.02 mailed at least 15 and not more than 45 days before the wage garnishment affidavit is filed.",
+  "wage_garnishment_limit": "Lesser of 25% of disposable earnings or the amount above 30 x federal minimum hourly wage per week (15 U.S.C. 1673; R.C. 2329.66(A)(13)).",
+  "scra_freshness_days_default": 14,
+  "validation_wait_days_before_suit": 45
+}

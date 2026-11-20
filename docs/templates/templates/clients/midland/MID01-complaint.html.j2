@@ -1,0 +1,24 @@
+{# meta: {"id":"MID01","title":"Complaint","money_only":true,"category":"Lawsuit","audience":"Court; served on defendant","clients":["midland"],"use_when":"Midland Funding accounts. Same readiness rules as C01. Midland pleads account stated and unjust enrichment, with the bill of sale as Exhibit 1 and the statement as Exhibit A.","review":"Attorney checks every suit-readiness point and signs.","law":["Civ.R. 10(D)(1)"],"replaces":["Midland Templates/Complaint Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<ol class="allegations">
+  <li>On information and belief, Defendant{% if defendants | length > 1 %}s reside{% else %} resides{% endif %} in {{ court.county }} County, Ohio.</li>
+  <li>Plaintiff, {{ plaintiff.name }}, is the assignee of Defendant's {{ account.creditor_original }} account, account number ending in {{ account.last4 }} (the "Account"). A copy of the bill of sale is attached as Exhibit 1.</li>
+</ol>
+<h1>Count I (Account Stated)</h1>
+<ol class="allegations" style="counter-reset: alg 2">
+  <li>Plaintiff incorporates paragraphs 1 and 2.</li>
+  <li>Defendant owes Plaintiff {{ claim.principal }} for money owed through Defendant's use of the Account. {% if claim.statement_source == "plaintiff_records" %}A statement prepared by Plaintiff from the electronic records it received, showing the amount owed, is attached as Exhibit A.{% else %}A copy of a statement is attached as Exhibit A.{% endif %}</li>
+  <li>Demand has been made on Defendant, and Defendant has not paid.</li>
+</ol>
+<h1>Count II (Unjust Enrichment)</h1>
+<ol class="allegations" style="counter-reset: alg 5">
+  <li>Plaintiff incorporates paragraphs 1 through 5.</li>
+  <li>Defendant received the benefit of the Account.</li>
+  <li>The benefit was not given as a gift. Defendant was expected to pay for it, and Defendant has been unjustly enriched by {{ claim.principal }}.</li>
+  {% if claim.post_statement_payments %}<li>Payments or credits have reduced the balance shown on Exhibit A to {{ claim.principal }}.</li>{% endif %}
+</ol>
+<p class="body">WHEREFORE, Plaintiff demands judgment against Defendant{% if defendants | length > 1 %}s, jointly and severally,{% endif %} for {{ claim.principal }}, plus interest at {{ claim.judgment_interest_rate or "the statutory rate" }} from the date of judgment, court costs, and all other relief allowed by law.</p>
+<p class="small" style="margin-top:10pt">Exhibit 1 – Bill of Sale &nbsp;&nbsp;|&nbsp;&nbsp; Exhibit A – Statement</p>
+{% endblock %}
+{% block after %}{% if case.ordinary_mail_waiver %}<p class="body" style="margin-top:12pt">Under Civ.R. 4.6(C), (D) and (E), Plaintiff requests ordinary mail service if certified mail service is returned unclaimed or refused.</p>{% endif %}{% endblock %}

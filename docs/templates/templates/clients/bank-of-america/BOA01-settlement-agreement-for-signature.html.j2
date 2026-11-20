@@ -1,0 +1,20 @@
+{# meta: {"id":"BOA01","title":"Bank of America – Payment Arrangement Agreement for Signature","category":"Settlements & payments","audience":"Consumer","clients":["bank_of_america"],"use_when":"When a Bank of America settlement or payment arrangement must be signed and returned by the consumer before it takes effect.","review":"Attorney prepares and signs. The settlement terms paragraph is Bank of America's required wording (client config).","replaces":["FIA Card Services/a30","a30-ltr"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>As we discussed today, enclosed is an Agreement that puts in writing the payment arrangement we discussed{% if settlement.amount %} to settle this account for {{ settlement.amount }}{% endif %}. If the Agreement is acceptable, please sign it above your name and return it to us by {{ settlement.return_by }}.</p>
+{% endblock %}
+{% block after %}
+<div class="page-break"></div>
+<h1>Payment Arrangement Agreement</h1>
+<table class="ref">
+  <tr><td>Creditor:</td><td>{{ account.creditor_current }}</td></tr>
+  <tr><td>Account:</td><td>{{ account.number_masked }}</td></tr>
+  <tr><td>Our reference:</td><td>{{ letter.reference }}</td></tr>
+</table>
+<p>{{ consumer.name }} agrees to pay {{ settlement.amount }} as follows:</p>
+{% include "_partials/payment_schedule.html.j2" %}
+<p>Payments may be made by {{ client.payment_methods or firm.payment_methods }}. Checks should be made payable to {{ client.payee or firm.payee }}.</p>
+{% include "_partials/settlement_terms.html.j2" %}
+<table style="margin-top:24pt"><tr><td>________________________________<br>{{ consumer.name }}</td><td>Date: ________________</td></tr></table>
+<p class="collector" style="margin-top:14pt">This communication is from a debt collector.</p>
+{% endblock %}

@@ -1,0 +1,8 @@
+{# meta: {"id":"L20","title":"Settlement Stipulation – Cover Letter","category":"Litigation letters","audience":"Consumer (defendant) or their attorney","clients":"all","use_when":"Sends the stipulation of settlement and dismissal (C26), or a settlement agreement and release (C27), for signature.","review":"Attorney prepares and signs.","replaces":["PDual","Midland General Settlement Agreement cover letter"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>Enclosed is the {{ stipulation.document_name }} we discussed for the lawsuit filed by {{ plaintiff.name }}. Please review it, sign where indicated and return it by <strong>{{ stipulation.return_by }}</strong>.</p>
+<p>Once we receive the signed document{% if stipulation.payment_due %} and the payment of {{ settlement.amount }} due {{ stipulation.payment_due }}{% endif %}, we will file it with the court.</p>
+<p>You may want to talk with a lawyer before signing. If you have any questions, please call us at {{ client.phone or firm.phone }}, {{ firm.hours }}.</p>
+{% include "_partials/settlement_terms.html.j2" %}
+{% endblock %}

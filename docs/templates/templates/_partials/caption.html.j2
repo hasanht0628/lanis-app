@@ -1,0 +1,24 @@
+<div class="court-name">
+  <p>In the {{ court.name }}</p>
+  <p>{{ court.county }} County, Ohio</p>
+  {% if court.division %}<p>{{ court.division }}</p>{% endif %}
+</div>
+<table class="caption">
+  <tr>
+    <td class="parties">
+      <p>{{ client.plaintiff_caption_name or plaintiff.name }}</p>
+      {% if client.plaintiff_caption_c_o_firm %}<p>c/o {{ firm.name }}, {{ firm.address_1 }}, {{ firm.city_state_zip }}</p>{% elif plaintiff.address %}<p>{{ plaintiff.address }}</p>{% endif %}
+      <p class="role">Plaintiff,</p>
+      <p class="versus">v.</p>
+      {% for d in defendants %}<p>{{ d.name }}</p><p>{{ d.address_1 }}</p><p>{{ d.city_state_zip }}</p>{% if not loop.last %}<p>&nbsp;</p>{% endif %}{% endfor %}
+      <p class="role">Defendant{% if defendants | length > 1 %}s{% endif %}.</p>
+    </td>
+    <td class="case">
+      <p>Case No. {{ case.number or "____________________" }}</p>
+      <p>&nbsp;</p>
+      <p>Judge {{ case.judge or "____________________" }}</p>
+      <p>&nbsp;</p>
+      {% if part is defined %}<p class="doc-title">{{ part.title }}</p>{% if part.note %}<p>&nbsp;</p><p>{{ part.note }}</p>{% endif %}{% else %}<p class="doc-title">{{ doc.title }}</p>{% if doc.money_only %}<p>&nbsp;</p><p>Amount claimed: {{ claim.principal }}</p>{% endif %}{% endif %}
+    </td>
+  </tr>
+</table>

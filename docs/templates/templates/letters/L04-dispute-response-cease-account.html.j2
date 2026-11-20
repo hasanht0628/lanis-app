@@ -1,0 +1,17 @@
+{# meta: {"id":"L04","title":"Dispute Response – Cease Communication Account","category":"Disputes","audience":"Consumer or consumer's attorney","clients":"all","use_when":"When a dispute response is owed on an account that also has a cease-communication request.","review":"Attorney review required. No balance, demand or settlement offer may appear in the letter or enclosures.","law":["15 U.S.C. 1692c(c)","15 U.S.C. 1692g(b)"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block reference %}
+<table class="ref">
+  <tr><td>Re:</td><td>{{ account.creditor_current }}</td></tr>
+  <tr><td>Account:</td><td>{{ account.number_masked }}</td></tr>
+  <tr><td>Our reference:</td><td>{{ letter.reference }}</td></tr>
+</table>
+{% endblock %}
+{% block content %}
+<p>You disputed this account on {{ dispute.received_date }}. You have also asked us to stop communicating with you about it. We are sending this letter only to respond to your dispute.</p>
+<p><strong>Enclosed</strong></p>
+<ul class="bullets">{% for e in dispute.enclosures %}<li>{{ e }}</li>{% endfor %}</ul>
+{% if dispute.response %}<p>{{ dispute.response }}</p>{% endif %}
+<p>This letter is not a request for payment.</p>
+{% endblock %}
+{% block disclosures %}<p class="collector">This communication is from a debt collector.</p>{% endblock %}

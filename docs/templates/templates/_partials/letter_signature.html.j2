@@ -1,0 +1,7 @@
+<div class="sig">
+  <p>Sincerely,</p>
+  <div class="space"></div>
+  <p>{{ letter.signer }}</p>
+  {% if letter.signer_title %}<p>{{ letter.signer_title }}</p>{% endif %}
+  {% if letter.signer != firm.name %}<p>{{ firm.name }}</p>{% endif %}
+</div>

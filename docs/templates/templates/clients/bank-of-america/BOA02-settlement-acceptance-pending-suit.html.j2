@@ -1,0 +1,8 @@
+{# meta: {"id":"BOA02","title":"Bank of America – Settlement Accepted (Pending Lawsuit)","category":"Litigation letters","audience":"Consumer (defendant)","clients":["bank_of_america"],"use_when":"When Bank of America accepts the defendant's settlement offer while a lawsuit is pending. On payment the account closes as settled in full and the suit is dismissed (BOA: within 30 days).","review":"Attorney approves the template.","replaces":["FIA Card Services/d13","d13-FIA"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>This letter confirms that our client, {{ account.creditor_current }}, has accepted your offer of <strong>{{ settlement.amount }}</strong> to settle this account and the lawsuit referenced above.</p>
+<p>The payment must be received in our office by <strong>{{ settlement.payments[0].due_date }}</strong>, or this offer will no longer be available. When your payment has cleared, the account will be closed as settled in full and we will file a dismissal of the lawsuit with the court.</p>
+<p>Payments may be made by {{ client.payment_methods or firm.payment_methods }}. Checks should be made payable to {{ client.payee or firm.payee }} and include reference number {{ letter.reference }}.</p>
+{% include "_partials/settlement_terms.html.j2" %}
+{% endblock %}

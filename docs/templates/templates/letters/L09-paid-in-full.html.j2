@@ -1,0 +1,7 @@
+{# meta: {"id":"L09","title":"Paid in Full Letter","category":"Settlements & payments","audience":"Consumer or consumer's attorney","clients":"all","use_when":"After the final payment has cleared.","review":"Staff may send once the template is approved.","replaces":["PIF letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>We received the final payment of {{ payment.amount }} on {{ payment.date }}. <strong>This account has been paid in full.</strong> The balance owed is $0.00.</p>
+{% if case.number %}<p>We will file a {% if case.has_judgment %}satisfaction of judgment{% else %}dismissal{% endif %} in Case No. {{ case.number }} in the {{ court.name }} and send you a copy once it is filed.</p>{% endif %}
+<p>We have notified {{ account.creditor_current }}. Please keep this letter for your records.</p>
+{% endblock %}

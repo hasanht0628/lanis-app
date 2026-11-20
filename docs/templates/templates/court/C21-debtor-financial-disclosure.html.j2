@@ -1,0 +1,21 @@
+{# meta: {"id":"C21","title":"Post-Judgment Interrogatories (Debtor Financial Disclosure)","category":"Post-judgment","audience":"Judgment debtor (served)","clients":"all","use_when":"A cheaper alternative to a debtor exam: written questions about the debtor's employment, accounts and property.","review":"Attorney approves before service.","law":["Civ.R. 33","Civ.R. 69"],"replaces":["Midland Written Post Judgment Interrogatories Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff, the judgment creditor, serves these interrogatories on Judgment Debtor {{ jdx.debtor_name }} under Civ.R. 33 and 69. Judgment was entered on {{ judgment.date }} for {{ judgment.amount }}. Please answer each question fully, sign under oath before a notary, and return your answers to the undersigned within twenty-eight days after service.</p>
+<table class="grid">
+  <tr><td style="width:50%">1. Full name, any other names used, date of birth:</td><td></td></tr>
+  <tr><td>2. Home address and how long you have lived there; do you own or rent?</td><td></td></tr>
+  <tr><td>3. Current employer(s): name, address, job title, pay rate and pay schedule:</td><td></td></tr>
+  <tr><td>4. Other income (self-employment, benefits, rental, support) with source and amount:</td><td></td></tr>
+  <tr><td>5. Every bank, credit union or investment account in your name, alone or jointly: institution and type:</td><td></td></tr>
+  <tr><td>6. Real estate you own in whole or part: address and county:</td><td></td></tr>
+  <tr><td>7. Vehicles you own: year, make, model, any lien holder:</td><td></td></tr>
+  <tr><td>8. Any business interest, money owed to you, or expected inheritance, lawsuit recovery or tax refund:</td><td></td></tr>
+  <tr><td>9. Any property you transferred in the last two years for less than its value:</td><td></td></tr>
+  <tr><td>10. Any income or property you believe is exempt from collection, and why:</td><td></td></tr>
+</table>
+<p class="body" style="margin-top:12pt">I swear that these answers are true and complete.</p>
+<p style="margin:22pt 0 0 3.25in">________________________________<br>{{ jdx.debtor_name }}, Judgment Debtor</p>
+{% include "_partials/notary.html.j2" %}
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

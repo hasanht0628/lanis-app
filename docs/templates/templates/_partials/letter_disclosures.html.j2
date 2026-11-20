@@ -1,0 +1,5 @@
+<div class="disclosure">
+{% if not letter.attorney_reviewed %}<p><em>At this time, no attorney with this firm has personally reviewed the particular circumstances of your account.</em></p>{% endif %}
+{% for d in client.letter_disclosures %}<p>{{ d }}</p>{% endfor %}
+</div>
+<p class="collector">{% if letter.mini_miranda_full %}This communication is from a debt collector. This is an attempt to collect a debt, and any information obtained will be used for that purpose.{% else %}This communication is from a debt collector.{% endif %}</p>

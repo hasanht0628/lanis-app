@@ -1,0 +1,22 @@
+{
+  "id": "amc",
+  "name": "AMC (invoice-based accounts)",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "accounts",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": null,
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [
+    "Accounts are itemized by invoice and service date rather than one itemization date: fill account.invoices and the validation notice prints the invoice table.",
+    "If these are medical debts, check current federal and Ohio limits on collecting and reporting medical debt before use."
+  ],
+  "client_templates": [],
+  "source": "RegFLtrs/DEMAND_DB_AMC, DEMAND_DB_AMC_Short, DEMAND_2_DB_AMC, DEMAND_INV*"
+}

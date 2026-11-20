@@ -1,0 +1,27 @@
+{
+  "id": "onemain",
+  "name": "OneMain Financial",
+  "phone": null,
+  "hours": null,
+  "payee": null,
+  "payment_methods": null,
+  "account_description": "a loan",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [
+    {"heading": "Optional products", "text": "OPTIONAL PRODUCTS CAN BE CANCELED FOR A REFUND FROM ONEMAIN: For questions about your optional products, please call OneMain at (833) 910-1583. You may cancel any of your optional products at any time for a full or partial refund of the unused product(s) by calling OneMain at (833) 585-1869."}
+  ],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "When you settle your debt for less than the amount owed, you may owe taxes on the amount that is forgiven. When required to do so, the creditor will report to the IRS the amount of debt that was forgiven. We cannot provide you with tax advice; please consult your own tax advisor if you have questions about the tax effects of settling your debt.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [
+    "Validation notice adds OneMain's optional-products disclosure (verify phone numbers with OneMain).",
+    "Old firm kept long and short versions of the OneMain notice; the long one was used when an extra field (insurance/optional product data) was present."
+  ],
+  "client_templates": [],
+  "source": "RegFLtrs/DEMAND_Orig_OMF*, Master Nest Forms/OMF_Disclosure, 1099c/Springleaf"
+}

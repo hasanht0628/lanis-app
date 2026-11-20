@@ -1,0 +1,9 @@
+{# meta: {"id":"L17","title":"Complaint Response","category":"Disputes & protected consumers","audience":"Consumer or consumer's attorney","clients":"all","use_when":"After investigating a complaint made to the firm, the client or a regulator. Regulator portals may require their own format.","review":"Attorney or compliance manager review required."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>Thank you for contacting us on {{ complaint.received_date }}. We take concerns about how we handle accounts seriously, and we have reviewed what you told us.</p>
+<p><strong>What you told us</strong></p><p>{{ complaint.summary }}</p>
+<p><strong>What we found</strong></p><p>{{ complaint.findings }}</p>
+<p><strong>What we are doing</strong></p><p>{{ complaint.resolution }}</p>
+<p>If you have more questions, please contact {{ complaint.contact_name }} at {{ client.phone or firm.phone }}{% if firm.dispute_email %} or {{ firm.dispute_email }}{% endif %}.</p>
+{% endblock %}

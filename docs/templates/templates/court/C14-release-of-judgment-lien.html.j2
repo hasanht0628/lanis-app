@@ -1,0 +1,5 @@
+{# meta: {"id":"C14","title":"Release of Judgment Lien","category":"Closing","audience":"Court of common pleas where the lien was filed","clients":"all","use_when":"After the judgment is paid or settled (full release), or to release one parcel so a sale or refinance can close (partial release).","review":"Attorney signs. Check the lien number and county against the filed certificate.","law":["R.C. 2329.02"],"replaces":["Preparing and Filing a Release of Lien forms"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff {{ plaintiff.name }}, holder of the judgment lien filed in {{ judgment.lien_county }} County, Ohio as {{ judgment.lien_number }}, {% if release.type == "partial" %}releases the lien only as to the following real property: {{ release.property }}. The lien remains in effect as to all other property of the judgment debtor.{% else %}releases the lien in full. The judgment has been satisfied.{% endif %}</p>
+{% endblock %}

@@ -1,0 +1,17 @@
+{# meta: {"id":"C10","title":"Agreed Judgment Entry","category":"Judgment","audience":"Court; signed by defendant","clients":"all","use_when":"After the defendant agrees to judgment, with or without a payment plan. Sent with cover letter L19. Midland uses MID02.","review":"Attorney prepares and signs; the defendant signs before filing.","law":["R.C. 1343.03"],"replaces":["PAJEForms","PAJE-PP","paje-pp (FIA)","Midland Consent Judgment Entry Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">By agreement of the parties, as shown by their signatures below, judgment is entered for Plaintiff {{ plaintiff.name }} and against Defendant{% if defendants | length > 1 %}s, jointly and severally,{% endif %} {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} for {{ judgment.amount }}, plus interest at {{ judgment.interest_rate }} per year from the date of this entry, and court costs.</p>
+{% if plan.amount %}
+<p class="body">Plaintiff will accept payments on this judgment of {{ plan.amount }} {{ plan.frequency }}, beginning {{ plan.first_date }}, until the judgment{% if judgment.interest_rate != "0%" %}, interest{% endif %} and court costs are paid in full. As long as each payment is received within {{ aje.grace_days }} days after its due date, Plaintiff will not seek garnishment or other execution on this judgment, except that Plaintiff may file a certificate of judgment and, if necessary, a claim in probate court.</p>
+<p class="body">If a payment is not received within that time, Plaintiff may proceed with lawful collection of the unpaid balance without further order. Accepting a late payment does not waive the payment schedule for that payment or any later payment. The Court retains jurisdiction to enforce this entry.</p>
+{% endif %}
+{% endblock %}
+{% block signature %}
+{% include "_partials/judge_signature.html.j2" %}
+<p style="margin-top:14pt"><strong>APPROVED AND AGREED:</strong></p>
+<table style="width:100%;margin-top:18pt"><tr>
+<td style="width:50%;vertical-align:top">/s/ {{ attorney.name }}<br>{{ attorney.name }} ({{ attorney.bar_no }})<br>{{ firm.name }}<br>{{ firm.address_1 }}, {{ firm.city_state_zip }}<br>{{ attorney.phone }}<br><em>Attorney for Plaintiff</em></td>
+<td style="vertical-align:top">{% for d in defendants %}________________________________<br>{{ d.name }}, Defendant<br>Date: ______________<br><br>{% endfor %}</td>
+</tr></table>
+{% endblock %}

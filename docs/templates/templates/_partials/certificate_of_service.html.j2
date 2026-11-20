@@ -1,0 +1,9 @@
+<div class="service">
+  <h1>Certificate of Service</h1>
+  <p class="body">I certify that on {{ service_cert.date or "____________________" }} a copy of the foregoing was served by {{ service_cert.method or "ordinary U.S. mail" }} on:
+  {% for d in defendants %}{% if d.attorney_name %}{{ d.attorney_name }}, counsel for {{ d.name }}, {{ d.attorney_address }}{% else %}{{ d.name }}, {{ d.address_1 }}, {{ d.city_state_zip }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+  <div class="sig-block">
+    <p class="line">/s/ {{ attorney.name }}</p>
+    <p>{{ attorney.name }} ({{ attorney.bar_no }})</p>
+  </div>
+</div>

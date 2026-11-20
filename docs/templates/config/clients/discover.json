@@ -1,0 +1,19 @@
+{
+  "id": "discover",
+  "name": "Discover Bank",
+  "phone": null, "hours": null, "payee": "Discover Bank", "payment_methods": null,
+  "account_description": "a credit card",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "Settling a debt for less than the balance owed may have tax consequences for you. If the amount forgiven is $600 or more, Discover may need to file a 1099-C form with the IRS. We cannot provide you with tax advice. If you have any questions, we encourage you to consult a tax adviser of your choosing.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 5,
+  "rules": ["SCRA check must be no more than 5 days old at each key milestone."],
+  "client_templates": [],
+  "source": "1099c/Disc; P&P SCRA policy"
+}

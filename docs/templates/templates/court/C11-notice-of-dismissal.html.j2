@@ -1,0 +1,6 @@
+{# meta: {"id":"C11","title":"Notice of Voluntary Dismissal","category":"Closing","audience":"Court","clients":"all","use_when":"Before trial, after payment in full, settlement, bankruptcy, death, active military duty, recall or client instruction. Bank of America requires dismissal within 30 days of the event.","review":"Attorney chooses with or without prejudice. A second voluntary dismissal of the same claim operates as an adjudication on the merits.","law":["Civ.R. 41(A)(1)(a)"],"replaces":["Dismissal forms"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff {{ plaintiff.name }}, under Civ.R. 41(A)(1)(a), dismisses this action {{ dismissal.prejudice }} prejudice{% if dismissal.defendant_only %} as to Defendant {{ dismissal.defendant_only }} only{% endif %}.{% if dismissal.costs_to %} Costs to {{ dismissal.costs_to }}.{% endif %}</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

@@ -1,0 +1,14 @@
+{# meta: {"id":"C25","title":"Agreed Entry to Modify Garnishment of Personal Earnings","category":"Garnishment","audience":"Court; signed by judgment debtor","clients":"all","use_when":"When the creditor agrees to reduce a wage garnishment for the debtor (hardship, or as part of a payment arrangement). Sent with cover letter L21.","review":"Attorney prepares and signs; the debtor signs before filing. Bank of America and other clients may require approval.","law":["R.C. 2716.041"],"replaces":["G8","G8-2in","FIA Card Services/G8"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">By agreement of the parties, as shown by their signatures below, the order of garnishment of personal earnings issued in this case to {{ garnishment.garnishee_name }} is modified. Beginning with the first full pay period after the employer receives this entry, the amount withheld from the judgment debtor's personal earnings shall be {{ garnishment.modified_amount }} instead of the statutory amount, but never more than the amount allowed by law. All other terms of the order remain in effect. All funds received by the Clerk shall be paid to Plaintiff.</p>
+<p class="body">The Clerk shall send a copy of this entry to the employer.</p>
+{% endblock %}
+{% block signature %}
+{% include "_partials/judge_signature.html.j2" %}
+<p style="margin-top:14pt"><strong>APPROVED AND AGREED:</strong></p>
+<table style="width:100%;margin-top:18pt"><tr>
+<td style="width:50%;vertical-align:top">/s/ {{ attorney.name }}<br>{{ attorney.name }} ({{ attorney.bar_no }})<br>{{ firm.name }}<br><em>Attorney for Plaintiff</em></td>
+<td style="vertical-align:top">________________________________<br>{{ garnishment.debtor_name }}, Judgment Debtor<br>Date: ______________</td>
+</tr></table>
+{% endblock %}

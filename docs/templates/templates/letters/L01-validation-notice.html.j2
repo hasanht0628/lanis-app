@@ -1,0 +1,85 @@
+{# meta: {"id":"L01","title":"Validation Notice","category":"First notice","audience":"Consumer or consumer's attorney","clients":"all","use_when":"First written communication on every newly placed account, within the client's deadline (old firm default: 7 days after receiving account media), once the attorney pre-demand review has passed.","review":"Attorney approves the template once. Keep the wording and order of CFPB Model Form B-1; changes can lose the model-form safe harbor.","law":["12 CFR 1006.34","12 CFR 1006 App. B, Model Form B-1"],"replaces":["RegFLtrs/DEMAND_Orig*","DEMAND_DB*","DEMAND_*_ATTY*","DEMAND_*_D2","DEMAND_INV*","DEMAND_DB_AMC*","Amex DEMAMX*","DEMAMX Forms/*"],"variants":"Handled by data: account.ownership (original | debt_buyer), account.is_judgment, account.invoices (itemized invoice table), recipient.is_attorney (attorney copy with representation note), second borrower = render again with that person as consumer/recipient. Client-specific paragraphs come from client.validation_notice_extra."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block body_class %} vn{% endblock %}
+{% block letterhead %}
+<table class="vn-head"><tr>
+  <td><strong>{{ firm.name }}</strong><br>{{ firm.address_1 }}{% if firm.address_2 %}, {{ firm.address_2 }}{% endif %}<br>{{ firm.city_state_zip }}<br><br>{{ letter.date }}</td>
+  <td><strong>Contact us</strong><br>Call: {{ client.phone or firm.phone }}, {{ firm.hours }}<br>Write: {{ firm.address_1 }}, {{ firm.city_state_zip }}{% if firm.dispute_email %}<br>Email: {{ firm.dispute_email }}{% endif %}{% if firm.website %}<br>Online: {{ firm.website }}{% endif %}</td>
+</tr></table>
+<p>&nbsp;</p>
+{% endblock %}
+{% block address %}
+<table class="vn-head"><tr>
+  <td>{{ recipient.name }}{% if recipient.is_attorney and recipient.firm %}<br>{{ recipient.firm }}{% endif %}<br>{{ recipient.address_1 }}{% if recipient.address_2 %}, {{ recipient.address_2 }}{% endif %}<br>{{ recipient.city_state_zip }}</td>
+  <td>Notice for: <strong>{{ consumer.name }}</strong><br>Reference: <strong>{{ letter.reference }}</strong></td>
+</tr></table>
+<p>&nbsp;</p>
+{% endblock %}
+{% block reference %}{% endblock %}
+{% block attorney_line %}{% endblock %}
+{% block greeting %}{% endblock %}
+{% block content %}
+<p><strong>{{ firm.name }} is a debt collector.</strong> We are trying to collect a debt that {% if recipient.is_attorney %}your client owes{% else %}you owe{% endif %} to {{ account.creditor_current }}. We will use any information you give us to help collect the debt.</p>
+{% if recipient.is_attorney %}
+<p><strong>Note:</strong> {% if client.attorney_note %}{{ client.attorney_note }}{% else %}We were previously told that you represent {{ consumer.name }} on this account, so we are sending this notice to you. Please give it to your client.{% endif %} Within 30 days after you receive this letter, please let us know whether you still represent {{ consumer.name }}. If we do not hear from you in that time, we will assume you no longer represent {{ consumer.name }} and will contact {{ consumer.name }} directly.</p>
+{% endif %}
+<h2>Our information shows:</h2>
+{% if account.is_judgment %}
+<p>A court entered a judgment against {% if recipient.is_attorney %}your client{% else %}you{% endif %} in favor of {{ account.creditor_at_itemization }} on {{ itemization.date }}{% if case.number %} in the {{ court.name }}, Case No. {{ case.number }}{% endif %}.</p>
+{% elif account.invoices | length > 0 %}
+<p>{% if recipient.is_attorney %}Your client has{% else %}You have{% endif %} the following account(s) with {{ account.creditor_original }}{% if account.ownership == "debt_buyer" %}, which were later transferred to {{ account.creditor_current }}, the creditor to whom the debt is currently owed{% endif %}:</p>
+<table class="grid small">
+  <tr><th>Invoice / account</th><th>Service date</th><th class="amount">Owed as of service date</th><th class="amount">Interest added</th><th class="amount">Fees added</th><th class="amount">Payments / credits</th><th class="amount">Amount owed</th></tr>
+  {% for i in account.invoices %}<tr><td>{{ i.number }}</td><td>{{ i.service_date }}</td><td class="amount">{{ i.amount }}</td><td class="amount">{{ i.interest }}</td><td class="amount">{{ i.fees }}</td><td class="amount">{{ i.payments }}</td><td class="amount">{{ i.owed }}</td></tr>{% endfor %}
+</table>
+{% elif account.ownership == "debt_buyer" %}
+<p>{% if recipient.is_attorney %}Your client had{% else %}You had{% endif %} {{ client.account_description or "an account" }} with {{ account.creditor_original }} with account number ending in {{ account.last4 }}. The account was later transferred to {{ account.creditor_current }}, the creditor to whom the debt is currently owed.</p>
+{% else %}
+<p>{% if recipient.is_attorney %}Your client has{% else %}You have{% endif %} {{ client.account_description or "an account" }} with {{ account.creditor_current }} with account number {% if client.show_previous_account_number and account.previous_number %}ending in {{ account.last4 }} (previous account number ending in {{ account.previous_last4 }}){% else %}ending in {{ account.last4 }}{% endif %}.</p>
+{% endif %}
+{% if account.invoices | length == 0 %}
+<table class="vn-item">
+  <tr><td>As of {{ itemization.date }}, {% if recipient.is_attorney %}your client{% else %}you{% endif %} owed:</td><td class="amount">{{ itemization.amount }}</td></tr>
+  <tr><td>Between {{ itemization.date }} and today:</td><td></td></tr>
+  <tr><td>&nbsp;&nbsp;&nbsp;&nbsp;You were charged this amount in interest:</td><td class="amount">+ {{ itemization.interest }}</td></tr>
+  <tr><td>&nbsp;&nbsp;&nbsp;&nbsp;You were charged this amount in fees:</td><td class="amount">+ {{ itemization.fees }}</td></tr>
+  <tr><td>&nbsp;&nbsp;&nbsp;&nbsp;You paid or were credited this amount toward the debt:</td><td class="amount">&ndash; {{ itemization.payments }}</td></tr>
+  <tr class="total"><td>Total amount of the debt now:</td><td class="amount">{{ balance.current }}</td></tr>
+</table>
+{% else %}
+<table class="vn-item"><tr class="total"><td>Total amount of the debt now:</td><td class="amount">{{ balance.current }}</td></tr></table>
+{% endif %}
+<h2>How can you dispute the debt?</h2>
+<ul class="bullets">
+  <li><strong>Call or write to us by {{ validation.end_date }}, to dispute all or part of the debt.</strong> If you do not, we will assume that our information is correct.</li>
+  <li><strong>If you write to us by {{ validation.end_date }}</strong>, we must stop collection on any amount you dispute until we send you information that shows you owe the debt. You may use the form below or write to us without the form. You may also include supporting documents.{% if firm.dispute_email %} We accept disputes electronically at {{ firm.dispute_email }}.{% endif %}</li>
+</ul>
+<h2>What else can you do?</h2>
+<ul class="bullets">
+  <li><strong>Write to ask for the name and address of the original creditor, if different from the current creditor.</strong> If you write by {{ validation.end_date }}, we must stop collection until we send you that information. You may use the form below or write to us without the form.{% if firm.dispute_email %} We accept such requests electronically at {{ firm.dispute_email }}.{% endif %}</li>
+  <li><strong>Go to www.cfpb.gov/debt-collection</strong> to learn more about your rights under federal law. For instance, you have the right to stop or limit how we contact you.</li>
+  <li><strong>Contact us about your payment options.</strong></li>
+  <li><strong>Póngase en contacto con nosotros para solicitar una copia de este formulario en español.</strong></li>
+</ul>
+<p class="cut">&#9986; - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -</p>
+<table class="vn-head"><tr>
+  <td><strong>Mail this form to:</strong><br>{{ firm.name }}<br>{{ firm.address_1 }}{% if firm.address_2 %}, {{ firm.address_2 }}{% endif %}<br>{{ firm.city_state_zip }}</td>
+  <td>{{ recipient.name }}<br>{{ recipient.address_1 }}{% if recipient.address_2 %}, {{ recipient.address_2 }}{% endif %}<br>{{ recipient.city_state_zip }}<br>Reference: {{ letter.reference }}</td>
+</tr></table>
+<div class="box">
+  <p><strong>How do you want to respond?</strong> &nbsp;<em>Check all that apply:</em></p>
+  <p><strong>I want to dispute the debt because I think:</strong></p>
+  <ul class="checks indent"><li>This is not my debt.</li><li>The amount is wrong.</li><li>Other (please describe on reverse or attach additional information).</li></ul>
+  <ul class="checks"><li>I want you to send me the name and address of the original creditor.</li>
+  <li>I enclosed this amount: $ ______________ &nbsp;Make your check payable to {{ client.payee or firm.payee }}. Include the reference number {{ letter.reference }}.</li>
+  <li>Quiero este formulario en español.</li></ul>
+</div>
+{% endblock %}
+{% block signature %}{% endblock %}
+{% block disclosures %}
+<div class="page-break"></div>
+<h2>Additional information</h2>
+{% if not letter.attorney_reviewed %}<p>At this time, no attorney with this firm has personally reviewed the particular circumstances of your account.</p>{% endif %}
+{% for d in client.letter_disclosures %}<p>{{ d }}</p>{% endfor %}
+{% if client.validation_notice_extra | length > 0 %}<div class="client-extra">{% for x in client.validation_notice_extra %}{% if x.heading %}<h3>{{ x.heading }}</h3>{% endif %}<p>{{ x.text }}</p>{% endfor %}</div>{% endif %}
+{% endblock %}

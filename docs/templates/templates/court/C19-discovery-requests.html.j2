@@ -1,0 +1,33 @@
+{# meta: {"id":"C19","title":"Plaintiff's First Discovery Requests","category":"Contested case","audience":"Defendant (served, not filed)","clients":"all","use_when":"After a denial answer, when an attorney decides discovery is needed. Requests for admission are deemed admitted if not answered within 28 days.","review":"Attorney tailors the requests to the dispute.","law":["Civ.R. 26","Civ.R. 33","Civ.R. 34","Civ.R. 36"],"replaces":["Midland Discovery Template","discforms"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff serves the following requests for admission, interrogatories and requests for production on Defendant {{ discovery.defendant_name }} under Civ.R. 33, 34 and 36. Answer each request in writing, under oath where required, and serve your answers on the undersigned within twenty-eight days after service.</p>
+<p class="body"><strong>NOTICE: Each request for admission will be deemed admitted unless you serve a written answer or objection within twenty-eight days. Civ.R. 36(A).</strong></p>
+<h1>Requests for Admission</h1>
+<ol class="allegations">
+  <li>Admit that you applied for, opened or used the {{ account.type }} account issued by {{ account.creditor_original }} ending in {{ account.last4 }} (the "Account").</li>
+  <li>Admit that you received monthly statements for the Account.</li>
+  <li>Admit that you made purchases, took advances or otherwise used the Account.</li>
+  <li>Admit that you did not dispute any charge on the Account with {{ account.creditor_original }} before it was charged off.</li>
+  <li>Admit that the last payment on the Account was made on or about {{ claim.last_payment_date }}.</li>
+  <li>Admit that the balance owed on the Account is {{ claim.principal }}.</li>
+  {% if account.ownership == "debt_buyer" %}<li>Admit that Plaintiff owns the Account.</li>{% endif %}
+  {% for r in discovery.extra_admissions %}<li>{{ r }}</li>{% endfor %}
+</ol>
+<h1>Interrogatories</h1>
+<ol class="allegations">
+  <li>If you deny any request for admission, state every fact on which you base the denial and identify every document that supports it.</li>
+  <li>State the amount you contend you owe on the Account, if any, and how you calculated it.</li>
+  <li>Identify every payment you made on the Account in the last {{ discovery.payment_lookback_years }} years, with date, amount and method.</li>
+  <li>Identify each person you expect to call as a witness and the subject of their testimony.</li>
+  {% for r in discovery.extra_interrogatories %}<li>{{ r }}</li>{% endfor %}
+</ol>
+<h1>Requests for Production</h1>
+<ol class="allegations">
+  <li>All documents you identified or relied on in answering these requests.</li>
+  <li>All statements, letters or other communications you received about the Account.</li>
+  <li>All documents showing any payment you made on the Account.</li>
+  {% for r in discovery.extra_production %}<li>{{ r }}</li>{% endfor %}
+</ol>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

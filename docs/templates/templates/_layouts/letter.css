@@ -1,0 +1,54 @@
+@page { size: Letter; margin: 0.75in 0.85in; }
+* { box-sizing: border-box; }
+body { font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.38; color: #111; margin: 0; }
+p { margin: 0 0 7pt; }
+h1 { font-size: 13pt; margin: 4pt 0 8pt; text-align: center; }
+h2 { font-size: 11pt; margin: 10pt 0 4pt; }
+table { border-collapse: collapse; width: 100%; }
+td, th { vertical-align: top; padding: 1.5pt 4pt 1.5pt 0; text-align: left; }
+.letterhead { border-bottom: 1px solid #888; padding-bottom: 6pt; margin-bottom: 12pt; }
+.letterhead .name { font-size: 13pt; font-weight: bold; }
+.letterhead .line { font-size: 9pt; color: #333; }
+.date { margin-bottom: 10pt; }
+.address { margin-bottom: 12pt; }
+.address p { margin: 0; }
+.ref td:first-child { font-weight: bold; width: 1.6in; }
+.ref { margin-bottom: 10pt; }
+.grid { border: 1px solid #999; }
+.grid th, .grid td { border: 1px solid #999; padding: 3pt 5pt; }
+.grid th { background: #f0f0f0; }
+.amount { text-align: right; white-space: nowrap; }
+.sig { margin-top: 12pt; }
+.sig .space { height: 30pt; }
+.sig p { margin: 0; }
+.disclosure { font-size: 9pt; }
+.collector { font-weight: bold; font-size: 9pt; }
+.client-extra { font-size: 8.5pt; margin-top: 10pt; }
+.client-extra h3 { font-size: 9pt; margin: 6pt 0 3pt; }
+.page-break { break-before: page; }
+.box { border: 1px dashed #555; padding: 8pt 10pt; }
+.cut { font-size: 8pt; text-align: center; letter-spacing: 1px; margin: 8pt 0 6pt; color: #444; }
+ul.checks { list-style: none; padding-left: 0; margin: 2pt 0 6pt; }
+ul.checks li { padding-left: 16pt; text-indent: -16pt; margin-bottom: 2pt; }
+ul.checks li::before { content: "\2610\00a0\00a0"; }
+ul.checks.indent { padding-left: 14pt; }
+ul.bullets { padding-left: 16pt; margin: 2pt 0 6pt; }
+ul.bullets li { margin-bottom: 3pt; }
+.small { font-size: 9pt; }
+.statutory { font-size: 9.5pt; }
+.statutory h1 { font-size: 11.5pt; }
+.line-field { display: inline-block; border-bottom: 1px solid #000; min-width: 1.4in; }
+/* validation notice (CFPB Model Form B-1 layout) */
+@page vn { size: Letter; margin: 0.45in 0.6in; }
+body.vn { page: vn; font-size: 9.2pt; line-height: 1.25; }
+body.vn p { margin-bottom: 3pt; }
+body.vn h2 { font-size: 10.2pt; margin: 5pt 0 2pt; }
+body.vn ul.bullets li { margin-bottom: 1.5pt; }
+body.vn .box { padding: 5pt 8pt; }
+body.vn .box p { margin-bottom: 2pt; }
+body.vn ul.checks { margin: 1pt 0 3pt; }
+body.vn .cut { margin: 4pt 0 3pt; }
+.vn-head td { width: 50%; font-size: 9pt; }
+.vn-item td { padding: 1pt 0; }
+.vn-item td.amount { width: 1.2in; }
+.vn-item .total td { font-weight: bold; border-top: 1px solid #000; }

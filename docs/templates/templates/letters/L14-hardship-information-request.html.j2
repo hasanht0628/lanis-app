@@ -1,0 +1,8 @@
+{# meta: {"id":"L14","title":"Hardship Information Request","category":"Disputes & protected consumers","audience":"Consumer or consumer's attorney","clients":"all","use_when":"When a consumer reports a hardship and documents are needed. The old firm followed up at 14 days and reviewed holds every 30.","review":"Staff may send once the template is approved."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>Thank you for letting us know about your situation on {{ hardship.reported_date }}. We have placed collection activity on hold while we review it.</p>
+<p>To help us review your request, please send any of the following that apply:</p>
+<ul class="bullets">{% for d in hardship.documents %}<li>{{ d }}</li>{% endfor %}</ul>
+<p>Please send copies, not originals, by {{ hardship.due_date }} to the address above{% if firm.dispute_email %} or to {{ firm.dispute_email }}{% endif %}. Cross out any full account numbers or Social Security numbers first. If you cannot get these documents, call us at {{ client.phone or firm.phone }} and we will discuss other options.</p>
+{% endblock %}

@@ -1,0 +1,9 @@
+{# meta: {"id":"L07","title":"Settlement Confirmation","category":"Settlements & payments","audience":"Consumer or consumer's attorney","clients":"all","use_when":"Same day a consumer accepts a settlement, by phone, portal or in writing.","review":"Attorney approves the template; the terms must match the call notes or portal record.","replaces":["D11-PP","D11-PP1","d11-FIA","Barclays settlement agreement letters"]} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block content %}
+<p>This letter confirms the settlement {% if recipient.is_attorney %}your client{% else %}you{% endif %} accepted on {{ settlement.accepted_date }}. {{ account.creditor_current }} has agreed to accept <strong>{{ settlement.amount }}</strong> to settle this account, paid as follows:</p>
+{% include "_partials/payment_schedule.html.j2" %}
+<p>Payments may be made by {{ client.payment_methods or firm.payment_methods }}. Checks should be made payable to {{ client.payee or firm.payee }} and include reference number {{ letter.reference }}.</p>
+<p>When all payments have been received and have cleared, the account will be considered settled and we will send you a letter confirming that. If you cannot make a payment by its due date, please call us before the due date at {{ client.phone or firm.phone }}. If the settlement is not completed, the payments you made will be credited to the account.</p>
+{% include "_partials/settlement_terms.html.j2" %}
+{% endblock %}

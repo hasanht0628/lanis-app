@@ -1,0 +1,8 @@
+{# meta: {"id":"C06","title":"Default Judgment Entry","category":"Judgment","audience":"Court","clients":"all","use_when":"Proposed entry filed with C04.","review":"Attorney review; amounts must match the motion and affidavit.","law":["Civ.R. 55(A)","Civ.R. 58(B)","R.C. 1343.03"],"replaces":["P20-Entry","Midland Judgment Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">This matter is before the Court on Plaintiff's Motion for Default Judgment. The Court finds that Defendant{% if defendants | length > 1 %}s{% endif %} {% for d in defendants %}{{ d.name }}{% if not loop.last %} and {% endif %}{% endfor %} {% if defendants | length > 1 %}were{% else %}was{% endif %} properly served, failed to plead or otherwise defend, {% if defendants | length > 1 %}are{% else %}is{% endif %} in default, and {% if defendants | length > 1 %}are{% else %}is{% endif %} not in military service.</p>
+<p class="body">Judgment is entered for Plaintiff {{ plaintiff.name }} and against Defendant{% if defendants | length > 1 %}s, jointly and severally,{% endif %} for {{ claim.principal }}{% if claim.post_filing_payments %}, less payments of {{ claim.post_filing_payments }} received after the Complaint was filed{% endif %}, plus interest at {% if claim.interest_rate != "0%" %}{{ claim.interest_rate }} per year from {{ claim.interest_from }}{% else %}the statutory rate under R.C. 1343.03 from the date of judgment{% endif %}, and the costs of this action.</p>
+<p class="body">The Clerk shall serve notice of this judgment on all parties under Civ.R. 58(B).</p>
+{% endblock %}
+{% block signature %}{% include "_partials/judge_signature.html.j2" %}{% include "_partials/prepared_by.html.j2" %}{% endblock %}

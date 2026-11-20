@@ -1,0 +1,5 @@
+<table class="grid">
+  <tr><th>Payment</th><th>Due by</th><th class="amount">Amount</th></tr>
+  {% for p in settlement.payments %}<tr><td>{{ loop.index }}</td><td>{{ p.due_date }}</td><td class="amount">{{ p.amount }}</td></tr>{% endfor %}
+  <tr><td colspan="2"><strong>Total settlement amount</strong></td><td class="amount"><strong>{{ settlement.amount }}</strong></td></tr>
+</table>

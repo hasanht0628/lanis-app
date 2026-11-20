@@ -1,0 +1,19 @@
+{
+  "id": "fifth_third",
+  "name": "Fifth Third Bank, N.A.",
+  "phone": null, "hours": null, "payee": null, "payment_methods": null,
+  "account_description": "an account",
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "Please be advised that, except in certain limited circumstances, Fifth Third Bank may be required to report the forgiveness of any debt of $600 or more to the Internal Revenue Service. You should consult your tax advisor to learn how this might affect you.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [],
+  "client_templates": [],
+  "source": "1099c/FTB"
+}

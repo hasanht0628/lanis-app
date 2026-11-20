@@ -1,0 +1,22 @@
+{
+  "id": "default",
+  "name": "Any creditor without its own settings",
+  "phone": null,
+  "hours": null,
+  "payee": null,
+  "payment_methods": null,
+  "account_description": null,
+  "show_previous_account_number": false,
+  "attorney_note": null,
+  "letter_disclosures": [],
+  "validation_notice_extra": [],
+  "settlement_terms": null,
+  "credit_reporting": null,
+  "tax_1099c": "Settling a debt for less than the full balance may have tax consequences. If $600 or more is forgiven, the creditor may be required to report the forgiven amount to the IRS on Form 1099-C. Please consult a tax advisor if you have questions.",
+  "plaintiff_caption_name": null,
+  "plaintiff_caption_c_o_firm": false,
+  "scra_freshness_days": 14,
+  "rules": [],
+  "client_templates": [],
+  "source": "Generic wording written for this package."
+}

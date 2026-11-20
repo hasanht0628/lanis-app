@@ -1,0 +1,15 @@
+{# meta: {"id":"C08","title":"Motion for Summary Judgment","category":"Contested case","audience":"Court","clients":"all","use_when":"After discovery in a contested case, when an attorney decides there is no genuine issue of material fact.","review":"The attorney writes the facts and argument; this template supplies the structure and required parts.","law":["Civ.R. 56"],"replaces":["msjforms","Midland MSJ Template"]} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<p class="body">Plaintiff moves under Civ.R. 56 for summary judgment against Defendant{% if defendants | length > 1 %}s{% endif %} for {{ claim.principal }}, plus costs. This Motion is supported by the memorandum below{% for e in msj.evidence %}, {{ e }}{% endfor %}.</p>
+<h1>Memorandum in Support</h1>
+<h2>I. Undisputed facts</h2>
+{% for f in msj.facts %}<p class="body">{{ f }}</p>{% endfor %}
+<h2>II. Standard</h2>
+<p class="body">Summary judgment is proper when there is no genuine issue of material fact, the moving party is entitled to judgment as a matter of law, and reasonable minds can reach only one conclusion, adverse to the non-moving party. Civ.R. 56(C).</p>
+<h2>III. Argument</h2>
+{% for a in msj.argument %}<p class="body">{{ a }}</p>{% endfor %}
+<h2>IV. Conclusion</h2>
+<p class="body">Plaintiff asks the Court to grant summary judgment for {{ claim.principal }}, plus costs.</p>
+{% endblock %}
+{% block service %}{% include "_partials/certificate_of_service.html.j2" %}{% endblock %}

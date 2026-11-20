@@ -1,0 +1,22 @@
+{# meta: {"id":"C01","title":"Complaint","money_only":true,"category":"Lawsuit","audience":"Court; served on defendant","clients":"all","use_when":"After the suit-readiness review passes: validation notice mailed to a good address at least 45 days earlier and not returned, no holds, within the statute of limitations, SCRA check no more than 14 days old (Bank of America 7, Discover 5, Barclays 1 business day).","review":"Attorney checks every suit-readiness point and signs.","law":["Civ.R. 3","Civ.R. 8","Civ.R. 10(D)(1)","R.C. 2305.07 (6-year limitations period for consumer transactions)"],"replaces":["p1forms","P1-TX","p1amendforms"],"variants":"account.ownership = debt_buyer adds the chain of title and the bill of sale exhibit. Midland uses MID01 instead."} #}
+{% extends "_layouts/pleading.html.j2" %}
+{% block content %}
+<ol class="allegations">
+  <li>Defendant{% if defendants | length > 1 %}s reside{% else %} resides{% endif %} in {{ court.county }} County, Ohio{% if claim.venue_basis %}, and {{ claim.venue_basis }}{% endif %}. Venue is proper in this Court under Civ.R. 3(C).</li>
+  {% if account.ownership == "debt_buyer" %}
+  <li>Plaintiff {{ plaintiff.name }} owns the account described below. {{ account.creditor_original }} issued the account. {% if claim.chain_of_title | length > 0 %}It was sold and assigned{% for o in claim.chain_of_title %} to {{ o.name }} on {{ o.date }}{% if not loop.last %}, then{% endif %}{% endfor %}.{% endif %} A copy of the bill of sale and assignment is attached as Exhibit {{ claim.bill_of_sale_exhibit }}.</li>
+  {% else %}
+  <li>Plaintiff {{ plaintiff.name }} issued the account described below and is the owner of the account.</li>
+  {% endif %}
+  <li>Defendant{% if defendants | length > 1 %}s{% endif %} opened or used a {{ account.type }} account issued by {{ account.creditor_original }}, account number ending in {{ account.last4 }} (the "Account"), and agreed to repay the amounts charged to it.</li>
+  <li>Defendant{% if defendants | length > 1 %}s{% endif %} failed to make the payments due on the Account. The last payment was made on or about {{ claim.last_payment_date }}, and the Account was charged off on or about {{ claim.charge_off_date }}.</li>
+  <li>After all payments and credits, Defendant{% if defendants | length > 1 %}s owe{% else %} owes{% endif %} Plaintiff {{ claim.principal }} on the Account{% if claim.interest_rate != "0%" %}, plus interest at {{ claim.interest_rate }} per year from {{ claim.interest_from }}{% endif %}.</li>
+  <li>A copy of the account, as required by Civ.R. 10(D)(1), is attached: {% for e in claim.exhibits %}Exhibit {{ e.label }}, {{ e.description }}{% if not loop.last %}; {% endif %}{% endfor %}.</li>
+  <li>Plaintiff has demanded payment, and Defendant{% if defendants | length > 1 %}s have{% else %} has{% endif %} not paid.</li>
+</ol>
+<p class="body">WHEREFORE, Plaintiff demands judgment against Defendant{% if defendants | length > 1 %}s, jointly and severally,{% endif %} for {{ claim.principal }}, plus {% if claim.interest_rate != "0%" %}interest at {{ claim.interest_rate }} per year from {{ claim.interest_from }}{% else %}post-judgment interest at the statutory rate under R.C. 1343.03{% endif %}, and the costs of this action.</p>
+{% endblock %}
+{% block after %}
+<h1>Instructions to the Clerk</h1>
+<p class="body">Please serve the Summons and Complaint on Defendant{% if defendants | length > 1 %}s{% endif %} at the address{% if defendants | length > 1 %}es{% endif %} in the caption by {{ case.service_method or "certified mail" }}{% if case.ordinary_mail_waiver %}, with ordinary mail service under Civ.R. 4.6(C) and (D) if certified mail is returned unclaimed or refused{% endif %}.</p>
+{% endblock %}

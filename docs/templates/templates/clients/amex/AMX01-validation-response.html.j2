@@ -1,0 +1,22 @@
+{# meta: {"id":"AMX01","title":"American Express – Debt Validation Response","category":"Disputes","audience":"Cardmember, or an authorized third party","clients":["amex"],"use_when":"Responding to a validation request on an American Express account. Pick response_type: standard (statements enclosed), judgment (judgment enclosed), already_fulfilled (prior response already sent), remediation (replaces an earlier already-fulfilled letter with the full package).","review":"Attorney reviews the package. Amex only allows documents to go to the address on file.","replaces":["Amex Letters/D10X1*","D10X2*","D10XJL*","D10XRM*","Templates w-LH/D10-Amex*"],"variants":"recipient.is_third_party switches between Amex's 'Option 1 Card Member' and 'Option 2 Third Party' versions. amex.ud_category records Amex's UD tracking label (pre-post suit, post-judgment after 7 years) on the generated document; Amex's UD versions use the same body text."} #}
+{% extends "_layouts/letter.html.j2" %}
+{% block reference %}
+<table class="ref"><tr><td>Re:</td><td>American Express account ending in {{ account.last4 }}</td></tr><tr><td>Our reference:</td><td>{{ letter.reference }}</td></tr></table>
+{% endblock %}
+{% block attorney_line %}{% if recipient.is_third_party %}<p class="client-line"><strong>Card Member:</strong> {{ consumer.name }}</p>{% endif %}{% endblock %}
+{% block greeting %}<p>{% if recipient.is_third_party %}To Whom It May Concern:{% else %}Dear {{ recipient.name }}:{% endif %}</p>{% endblock %}
+{% block content %}
+{% if amex.response_type == "standard" %}
+<p>We are writing in response to the debt validation request we received on {{ dispute.received_date }} concerning the American Express account referenced above. As requested, we are enclosing copies of statements and other relevant documents to validate the debt.</p>
+{% elif amex.response_type == "judgment" %}
+<p>We are writing in response to the debt validation request we received on {{ dispute.received_date }} concerning the American Express account referenced above. We have enclosed a copy of the judgment entered in the {{ court.name }}, Case No. {{ case.number }}, and any other relevant documents, to validate the debt. A judgment is a decision of a court and is legally binding.</p>
+{% elif amex.response_type == "already_fulfilled" %}
+<p>We are writing in response to the debt validation request we received on {{ dispute.received_date }} concerning the American Express account referenced above. We reviewed it and found that we received an earlier request to validate this debt on {{ dispute.previous_received_date }}. We responded to that request on {{ dispute.previous_response_date }} and sent documents validating the debt, so no further action is needed.</p>
+<p>If you did not receive those documents, please call us and we will send them again.</p>
+{% else %}
+<p>We are writing about the debt validation request we received on {{ dispute.received_date }} concerning the American Express account referenced above. On {{ dispute.previous_response_date }} we sent a letter stating that we had already provided the validation documents and that no further action was needed. This letter replaces that letter. The enclosed package contains all of the documents for your validation request.</p>
+{% endif %}
+<p>If you have any questions, please contact {{ firm.name }} at {{ client.phone or firm.phone }}, {{ client.hours or firm.hours }}.</p>
+<p><strong>Please note:</strong> {% if amex.response_type == "standard" %}These documents{% else %}Communications{% endif %} can only be sent to the address on file. If the address needs to be updated, the Basic Card Member or an authorized party can call us at the number above to request the change.</p>
+{% endblock %}
+{% block after %}{% if amex.ud_category %}<p class="small" style="margin-top:12pt;color:#555">Amex document category: {{ amex.ud_category }}</p>{% endif %}{% endblock %}
