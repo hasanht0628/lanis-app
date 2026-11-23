@@ -11,7 +11,7 @@
 #
 # Legal timings (SCRA freshness, the wait before suit) are NOT here: they are firm rules in
 # rules/baseline_rules.yaml (`lifecycle.*`), referenced by key.
-# Source of the stage design: the firm's collections lifecycle map (Levy & Associates, 2023).
+# Source of the stage design: the firm's collections lifecycle map (2023).
 
 workflow_key: collections_lifecycle
 title: Consumer collections lifecycle (pre-suit, stages 01-04)
