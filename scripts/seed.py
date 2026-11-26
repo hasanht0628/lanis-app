@@ -161,6 +161,34 @@ PLACEMENTS = [
 ]
 
 
+# Synthetic Reg F itemization figures as a full placement file would report them (charge-off
+# balance, then interest / fees / payments since charge-off, through `as_of`) - the source the
+# validation notice's itemization uses (docs/case_data_decisions.md D2). SYN-00002 has a payment.
+PAYMENTS_SINCE_CHARGE_OFF = {"c02": Decimal("150.00")}
+# Debt-buyer accounts: the original creditor, as the client's file would report it (D6, O1).
+ORIGINAL_CREDITOR = {
+    "name": "Example Synthetic Bank, N.A.",
+    "address": "PO Box 1000, Wilmington, DE 19850",
+}
+
+
+def account_extra(key: str, client_key: str, n: int, balance: Decimal) -> dict[str, object]:
+    paid = PAYMENTS_SINCE_CHARGE_OFF.get(key, Decimal("0.00"))
+    extra: dict[str, object] = {
+        "itemization": {
+            "amount": str(balance + paid),
+            "interest": "0.00",
+            "fees": "0.00",
+            "payments": str(paid),
+            "as_of": "2026-11-01",
+            "source": "synthetic seed",
+        }
+    }
+    if client_key == "bluebird":
+        extra["original_creditor"] = {**ORIGINAL_CREDITOR, "account_last_digits": f"{4400 + n}"}
+    return extra
+
+
 def build_rows() -> list[list[object]]:
     """Rows in insertion stages: parents before the rows that reference them."""
     parents: list[object] = [*CLIENTS]
@@ -214,6 +242,7 @@ def build_rows() -> list[list[object]]:
                 opening_balance=Decimal(balance),
                 current_balance=Decimal(balance),
                 data_quality_status="pending",
+                extra_data=account_extra(key, client_key, n, Decimal(balance)),
             )
         )
         closed = status == "closed"

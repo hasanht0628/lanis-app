@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -86,6 +86,9 @@ load-templates: ## Validate + load document_templates/ (changed files -> new ver
 render-template: ## Preview a template as PDF with the synthetic sample case, e.g. `make render-template id=L01 [client=bank_of_america] [scenario=attorney_copy,boa]`
 	@test -n "$(id)" || (echo "usage: make render-template id=L01 [client=<id>] [scenario=a,b] [out=file.pdf]" && exit 2)
 	uv run python scripts/render_template.py "$(id)" $(if $(client),--client "$(client)",) $(if $(scenario),--scenario "$(scenario)",) $(if $(out),--out "$(out)",)
+
+case-data-coverage: ## Which templates the case data builder can build today, e.g. `make case-data-coverage [case=SYN-00002]`
+	uv run python scripts/case_data_coverage.py $(if $(case),--case "$(case)",)
 
 psql: ## Open psql on the app database
 	docker compose exec postgres psql -U lanis -d lanis

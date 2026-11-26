@@ -5,8 +5,9 @@ case's lifecycle (stages 01-05 of the firm's collections map), to where a case s
 step says **what happens**, **where it is defined** (data you edit) and **where it is coded**.
 
 > Built today: intake + lifecycle stages 01-04, the pre-suit wait (05), litigious review, SCRA
-> refresh and the attorney closing review. Vendors are **fakes**, the notice text is a
-> **placeholder**, and stages 05 (collection activity) to 11 are not built yet.
+> refresh and the attorney closing review. Vendors are **fakes**; the validation notice is the
+> firm's L01 template (Reg F Model Form B-1) filled from the case data; stages 05 (collection
+> activity) to 11 are not built yet.
 
 ---
 
@@ -34,7 +35,8 @@ Temporal holds the execution state (where each workflow is, what it waits for).
 | Firm rules (intake + lifecycle) | [rules/baseline_rules.yaml](../rules/baseline_rules.yaml) | `make load-rules` | [app/rules/repository.py](../app/rules/repository.py) |
 | Agent prompts | [agents/definitions.yaml](../agents/definitions.yaml) | `make load-agents` | [app/agents/](../app/agents/) |
 | The lifecycle (stages, steps, holds, events) | [workflow_definitions/collections_lifecycle.yaml](../workflow_definitions/collections_lifecycle.yaml) | `make load-workflows` | [app/workflows/case_lifecycle.py](../app/workflows/case_lifecycle.py) |
-| Letter templates | [templates/](../templates/) | (read at run time) | [app/services/lifecycle_steps.py](../app/services/lifecycle_steps.py) |
+| Letter / court templates | [document_templates/](../document_templates/) | `make load-templates by=<attorney>` | [app/documents/](../app/documents/), [app/services/documents.py](../app/services/documents.py) |
+| Case data for a template (what each field is built from) | [docs/case_data_field_map.md](case_data_field_map.md), firm rules `documents.*` / `lifecycle.validation.*` | `make load-rules` | [app/documents/case_data.py](../app/documents/case_data.py) |
 
 Every YAML change becomes a **new version** in the database; the previous version is retired,
 never overwritten. A running case keeps the workflow definition version it started on.
@@ -244,8 +246,8 @@ recording the approving attorney) → 03. Rejected → closing review.
 | Step | Kind | What happens | Outcomes → where |
 |---|---|---|---|
 | `pre_print` | check | Full mailing address, balance > 0, creditor, both scrubs clear | pass → next · fail → escalate |
-| `generate_notice` | document | **Gate:** sign-off present + no hold blocking `send_validation_notice`. Locked template `validation_notice` v1 filled in, stored encrypted → `documents` row (`source_type template:validation_notice@v1`) | generated → next |
-| `mail_notice` | integration (print vendor, **fake**) | **Gate:** also `contact_consumer`. Mail only, never electronic → `integration_operations`, `communications`, `communication_deliveries`, document → final, `validation_notice.mailed` event | mailed → 05 |
+| `generate_notice` | document | **Gate:** sign-off present + no hold blocking `send_validation_notice`. Case data built from the database as of the moment the gate let the step run (a hold that blocked it does not age the letter date) (`build_case_data`, no AI; rules `documents.jurisdiction_timezone`, `lifecycle.validation.itemization`, `lifecycle.validation.period_end`) → newest approved L01 → PDF (Gotenberg) → stored encrypted → `documents` row (`source_type template:L01@v<n>`, status `approved`, linked to the pre-demand approval in the `document.generated` event with the letter date and rules used) + `document_template_uses`. Missing data fails naming every field (no values) → escalated | generated → next; failed → escalate |
+| `mail_notice` | integration (print vendor, **fake**) | **Gate:** also `contact_consumer`. Mailed only on the letter date (case time zone); later → nothing mailed. Mail only, never electronic → `integration_operations`, `communications`, `communication_deliveries`, document → final, `validation_notice.mailed` event | mailed → 05; letter_date_passed → `generate_notice` (new date). Plans pinned to definition versions from before 2026-11-25 have no `letter_date_passed` mapping: they escalate instead |
 
 #### 05 Pre-suit collection (wait only)
 | Step | Kind | What happens | Outcomes → where |
@@ -342,18 +344,23 @@ sequenceDiagram
 
 Verified end to end by `test_the_22_client_test_cases_through_intake_and_lifecycle`
 ([tests/integration/test_durable.py](../tests/integration/test_durable.py)), with fake vendors
-returning "clear".
+returning "clear". No notice is mailed from the NPF **sample** file: consumers outside Ohio are
+refused (the template package is Ohio only), and the Ohio case lacks the account number,
+original creditor and itemization figures a full YGC file carries
+([case_data_decisions.md](case_data_decisions.md) D6, D7). With those facts stored the Ohio
+case's L01 builds (`tests/integration/test_case_data.py`).
 
 | Test case | Intake | First stop in the lifecycle | After all approvals |
 |---|---|---|---|
 | Time-barred, bankruptcy, below minimum, outside FL footprint | REJECT | no case, no lifecycle | - |
-| Dispute verified (control), name parsing, padded id | ACCEPT | attorney pre-demand review | notice mailed → 45-day wait |
-| SCRA active duty | HOLD (`active_duty`) | attorney pre-demand review | notice mailed (only default judgment blocked) |
-| Open unverified dispute | HOLD (`dispute`) | attorney pre-demand review | notice mailed (suit blocked) |
-| Media not received | HOLD (`media_missing`) | attorney pre-demand review | notice mailed (suit blocked) |
+| Dispute verified (control, OH), padded id (NY) | ACCEPT | attorney pre-demand review | notice **refused at generate_notice** → escalated (see below) |
+| Name parsing (name fills the 43-character field) | FLAG (`name_may_be_truncated`, owner decision D12; the CSV says ACCEPT) | intake review | - |
+| SCRA active duty (NJ) | HOLD (`active_duty`) | attorney pre-demand review | notice refused (outside Ohio) |
+| Open unverified dispute (NY) | HOLD (`dispute`) | attorney pre-demand review | notice refused (outside Ohio) |
+| Media not received (PA) | HOLD (`media_missing`) | attorney pre-demand review | notice refused (outside Ohio) |
 | Deceased | ROUTE (`deceased`) | escalated before any step | a person routes it (probate) |
-| Cease-communication | FLAG (`cease_and_desist`) | intake review | notice mailed (mail allowed; no calls/texts/emails) |
-| Represented by counsel | FLAG (`represented_by_attorney`) | intake review | **blocked at mailing** (contact through counsel; not built) |
+| Cease-communication (PA) | FLAG (`cease_and_desist`) | intake review | notice refused (outside Ohio) |
+| Represented by counsel (NJ) | FLAG (`represented_by_attorney`) | intake review | notice refused (outside Ohio; counsel details are not stored either) |
 | 9 data problems (SSN/DOB blank, address mismatch, balance, PO box, ZIP/state, dates, product code, account date, duplicate) | FLAG | intake review | continue after the reviewer approves |
 
 ---
@@ -412,7 +419,10 @@ Seed users: `attorney@example.com` (attorney + reviewer), `reviewer@example.com`
 
 * Real vendors (DMDC, LexisNexis, PACER, print/mail, e-filing, payments): fakes only, refused
   outside local/test.
-* The attorney-approved Regulation F notice text (the template is a marked placeholder).
+* Case data for any template other than L01 (`make case-data-coverage` lists what blocks each);
+  the real YGC fields for account number, original creditor and itemization figures (the NPF
+  sample file lacks them, so NPF notices are refused today); consumers outside Ohio (the
+  template package is Ohio only). Open decisions: [case_data_decisions.md](case_data_decisions.md).
 * Stage 05 collection activity and stages 06-11; probate/estate handling; sending to counsel.
 * Moving running cases to a new definition version; court/business-day calendars (deadlines are
   calendar days, UTC); the mail-sorting agent that will report events automatically.

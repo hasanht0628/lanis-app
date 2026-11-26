@@ -132,6 +132,7 @@ class StepInput(BaseModel):
     provider: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     actor_user_id: UUID | None = None  # actions done on a person's decision
+    as_of: datetime | None = None  # workflow time when the step ran (document data, mail date)
 
 
 class DeadlineInput(BaseModel):

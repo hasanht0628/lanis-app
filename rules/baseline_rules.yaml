@@ -174,3 +174,45 @@ rules:
       deadline_type: suit_earliest_date
       source: Collections lifecycle map (2023), stage 06
       needs_attorney_confirmation: true
+
+  # ------------------------------------------------------------ documents (case data builder)
+  # Used by app/documents/case_data.py. Decided by the owner on 2026-11-25
+  # (docs/case_data_decisions.md D1-D5); the legal values still need attorney confirmation.
+  - rule_key: documents.jurisdiction_timezone
+    description: Time zone for printing dates and counting days on a case's documents, by the consumer's mailing-address state (before suit). A state not listed fails.
+    capability: generate_document
+    enforcement_type: deadline_check
+    parameters:
+      by_state: {OH: America/New_York}
+      source: Owner decision 2026-11-25 (docs/case_data_decisions.md D5)
+      needs_attorney_confirmation: true
+
+  - rule_key: lifecycle.validation.itemization
+    description: Reg F itemization on the validation notice (12 CFR 1006.34(b)(3), (c)(2)). Itemization date = charge-off date; the amount on that date and the interest, fees and payments since come from the client's reported figures plus later account transactions; they must reconcile with the current balance. Nothing reported = the notice is not built.
+    capability: send_validation_notice
+    enforcement_type: require_evidence
+    parameters:
+      reference_date: charge_off
+      account_number: as_of_reference_date # debt buyers: the original creditor's number
+      creditor_on_date: chain_of_title_else_original_creditor
+      reported_figures: accounts.extra_data.itemization
+      later_activity: account_transactions
+      when_not_reported: fail
+      reconcile_with_current_balance: true
+      source: Owner decision 2026-11-25 (docs/case_data_decisions.md D1, D2)
+      needs_attorney_confirmation: true
+
+  - rule_key: lifecycle.validation.period_end
+    description: End of the validation period printed on the notice (12 CFR 1006.34(b)(5), (c)(3)). Letter date + assumed receipt (business days, no Saturdays, Sundays or legal public holidays) + the period. No roll-forward. The notice must be mailed on its letter date.
+    capability: send_validation_notice
+    enforcement_type: deadline_check
+    parameters:
+      assumed_receipt_business_days: 5
+      period_days: 30
+      extra_days: 0
+      roll_forward: false
+      source: Owner decision 2026-11-25 (docs/case_data_decisions.md D3, D4); 12 CFR 1006.34(b)(5)
+      legal_public_holidays:
+        "2026": ["2026-01-01", "2026-01-19", "2026-02-16", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07", "2026-10-12", "2026-11-11", "2026-11-26", "2026-12-25"]
+        "2027": ["2027-01-01", "2027-01-18", "2027-02-15", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25", "2027-12-24"]
+      needs_attorney_confirmation: true

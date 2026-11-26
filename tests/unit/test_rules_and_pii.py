@@ -11,7 +11,7 @@ from tests.support.intake_fixtures import RULES_FILE
 
 def test_baseline_rules_file_is_valid() -> None:
     rules = read_rule_file(RULES_FILE)
-    assert len(rules) == 18
+    assert len(rules) == 21
     for rule in rules:
         if rule["rule_key"].startswith("intake."):
             assert rule["parameters"]["outcome"] in ENFORCEMENT_FOR_OUTCOME
@@ -26,8 +26,20 @@ def test_lifecycle_timings_are_marked_for_attorney_confirmation() -> None:
     assert {r["rule_key"] for r in timed} == {
         "lifecycle.scrub.scra_max_age_pre_demand",
         "lifecycle.suit.earliest_after_notice",
+        "documents.jurisdiction_timezone",
+        "lifecycle.validation.period_end",
     }
     for rule in timed:
+        assert rule["parameters"]["needs_attorney_confirmation"] is True
+        assert rule["parameters"]["source"]
+
+
+def test_document_rules_are_marked_for_attorney_confirmation() -> None:
+    keys = {"documents.jurisdiction_timezone", "lifecycle.validation.itemization",
+            "lifecycle.validation.period_end"}  # fmt: skip
+    found = [r for r in read_rule_file(RULES_FILE) if r["rule_key"] in keys]
+    assert len(found) == 3
+    for rule in found:
         assert rule["parameters"]["needs_attorney_confirmation"] is True
         assert rule["parameters"]["source"]
 

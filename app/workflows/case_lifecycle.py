@@ -510,14 +510,22 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             return await workflow.execute_activity_method(
                 LifecycleActivities.call_integration,
                 StepInput(
-                    **common, name=step.operation or "", provider=step.provider, params=step.params
+                    **common,
+                    name=step.operation or "",
+                    provider=step.provider,
+                    params=step.params,
+                    as_of=workflow.now(),  # the mail step compares it with the letter date
                 ),
                 **ACTIVITY,
             )
         if step.kind == "document":
             return await workflow.execute_activity_method(
                 LifecycleActivities.generate_document,
-                StepInput(**common, name=step.template or "", params=step.params),
+                # as_of = when the gate let the step run (not when the task was created: a hold can
+                # block the gate for days). Deterministic on replay; same value on activity retries.
+                StepInput(
+                    **common, name=step.template or "", params=step.params, as_of=workflow.now()
+                ),
                 **ACTIVITY,
             )
         if step.kind == "action":

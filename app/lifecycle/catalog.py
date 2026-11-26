@@ -51,8 +51,9 @@ INTEGRATIONS: dict[tuple[str, str], Block] = {
         ("clear", "active_duty"),
     ),
     ("print_vendor", "mail_letter"): Block(
-        "Print and mail a generated letter (first-class mail).",
-        ("mailed",),
+        "Print and mail a generated letter (first-class mail). A letter is mailed on its letter "
+        "date only; later -> `letter_date_passed` (nothing mailed, regenerate it).",
+        ("mailed", "letter_date_passed"),
     ),
 }
 
@@ -72,9 +73,11 @@ ACTIONS: dict[str, Block] = {
     "release_hold": Block("Release the case's active hold(s) of params.hold_type.", ("released",)),
 }
 
-# Locked, versioned document templates (templates/<name>/v<version>.txt).
-TEMPLATES: dict[str, int] = {
-    "validation_notice": 1,
+# Document templates a lifecycle may generate: keys of the firm's template package
+# (document_templates/, versions in the `document_templates` table; the newest approved version
+# is used). The case data is built from the database by app/documents/case_data.py.
+TEMPLATES: dict[str, str] = {
+    "L01": "Validation notice (Reg F Model Form B-1)",
 }
 
 STEP_KINDS: tuple[str, ...] = (

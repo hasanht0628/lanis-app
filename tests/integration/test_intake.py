@@ -65,7 +65,7 @@ async def test_all_22_expected_outcomes_end_to_end(intake_run: dict[str, Any]) -
     assert len(report.results) == 159
     results = {r.external_case_id: (r.outcome, r.reason_codes) for r in report.results}
     assert score(results) == []
-    assert report.outcome_counts == {"ACCEPT": 140, "FLAG": 11, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
+    assert report.outcome_counts == {"ACCEPT": 139, "FLAG": 12, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
 
 
 async def test_rejected_placements_create_no_case(intake_run: dict[str, Any]) -> None:

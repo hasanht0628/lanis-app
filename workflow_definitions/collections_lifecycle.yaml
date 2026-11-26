@@ -166,8 +166,8 @@ stages:
 
       - id: generate_notice
         kind: document
-        title: Generate the validation notice (locked template)
-        template: validation_notice
+        title: Generate the validation notice (L01, built from the case data)
+        template: L01
         capabilities: [send_validation_notice]
         outcomes:
           generated: next
@@ -183,6 +183,7 @@ stages:
           event_type: validation_notice.mailed
         outcomes:
           mailed: stage:pre_suit_collection
+          letter_date_passed: step:generate_notice # D4: never mail with a past letter date
 
   # ------------------------------------------------------------ 05 (wait only, for now)
   - key: pre_suit_collection

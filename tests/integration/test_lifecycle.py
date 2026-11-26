@@ -61,8 +61,8 @@ from tests.unit.test_rules_and_pii import key as new_pii_key
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture(scope="module")
-async def temporal() -> AsyncIterator[WorkflowEnvironment]:
+@pytest.fixture  # one per test: each test's skipped waits (45 days...) must not move the clock
+async def temporal() -> AsyncIterator[WorkflowEnvironment]:  # of the next (letter dates use it)
     env = await WorkflowEnvironment.start_time_skipping(plugins=[PydanticAIPlugin()])
     try:
         yield env
@@ -251,14 +251,34 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
     ]  # fmt: skip
     assert {o["status"] for o in ops} == {"succeeded"}
 
+    # The validation notice: L01 built from the case data, PDF, stored encrypted, approved via
+    # the attorney pre-demand review (D14), then final once mailed.
     [document] = await fetch(env, "SELECT * FROM documents WHERE case_id = $1", target)
     assert (document["document_type"], document["status"], document["source_type"]) == (
-        "validation_notice", "final", "template:validation_notice@v1",
+        "L01", "final", "template:L01@v1",
     )  # fmt: skip
-    text = await object_store(env["settings"]).get_text(document["storage_key"])
-    assert "Jordan Testcase" in text and "PLACEHOLDER TEMPLATE" in text
+    assert document["mime_type"] == "application/pdf"
+    pdf = await object_store(env["settings"]).get_bytes(document["storage_key"])
+    assert pdf.startswith(b"%PDF")
     raw = (env["settings"].storage_dir / document["storage_key"]).read_bytes()
-    assert b"Jordan" not in raw  # stored encrypted
+    assert not raw.startswith(b"%PDF")  # stored encrypted
+    uses = await fetch(
+        env, "SELECT count(*) FROM document_template_uses WHERE document_id = $1", document["id"]
+    )
+    assert uses[0][0] == 5  # template, firm, state, client, schema
+    [generated] = await fetch(
+        env,
+        "SELECT payload FROM case_events WHERE case_id = $1 AND event_type = 'document.generated'",
+        target,
+    )
+    payload = json.loads(generated["payload"])
+    assert payload["approval_id"] == str(approval["id"])  # linked to the pre-demand sign-off
+    assert payload["sha256"] == document["sha256"] and payload["letter_date"]
+    assert payload["rules"] == [
+        "documents.jurisdiction_timezone@v1",
+        "lifecycle.validation.itemization@v1",
+        "lifecycle.validation.period_end@v1",
+    ]
 
     [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
     assert (mail["channel"], mail["direction"], mail["status"]) == ("mail", "outbound", "sent")
@@ -342,7 +362,32 @@ async def test_a_fraud_report_blocks_the_notice_until_an_attorney_releases_it(
     result = await handle.result()
     assert result.ending == "ready_for_suit_review"
     assert len(await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target)) == 1
+    # Built as of when the gate let it run (after the release), so it was mailed first time.
+    assert len(await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target)) == 1
     await replay(env["client"], handle.id)
+
+
+async def test_a_represented_consumer_gets_no_notice_until_counsel_is_stored(
+    env: dict[str, Any],
+) -> None:
+    """The represented hold restricts contacting the consumer; the notice itself is refused by
+    the case data builder because counsel's details are not stored yet (decision O8)."""
+    handle, target = await start(env, "SYN-00002")
+    progress = await until(handle, at_approval("attorney_pre_demand_review"))
+    await handle.execute_update(
+        CaseLifecycleWorkflow.report_event,
+        ReportEventInput(
+            event_type="attorney_representation",
+            reported_by_user_id=await user(env, "operator@example.com"),
+        ),
+    )
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    progress = await until(handle, lambda p: p.state == "escalated")
+    reason = progress.escalation_reason or ""
+    assert "generate_notice: failed" in reason and "represented by an attorney" in reason
+    assert await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target) == []
+    assert await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target) == []
+    await handle.terminate("test done")
 
 
 async def test_changes_requested_reruns_the_checklist_then_rejection_closes(
