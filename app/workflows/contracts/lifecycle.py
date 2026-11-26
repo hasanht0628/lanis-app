@@ -156,6 +156,25 @@ class RequestApprovalInput(BaseModel):
     context_task_id: UUID | None = None  # e.g. the checklist the attorney reviews
 
 
+class DocumentApprovalInput(BaseModel):
+    """A document_approval step: approve the document an earlier step generated."""
+
+    case_id: UUID
+    plan_id: UUID
+    task_id: UUID
+    document_step: str
+    title: str
+
+
+class DocumentApprovalRequest(BaseModel):
+    """Either the approval to wait for, or `not_required` (approved_once: covered already)."""
+
+    approval_id: UUID | None = None
+    not_required: bool = False
+    detail: str = ""
+    refs: dict[str, str] = Field(default_factory=dict)
+
+
 class OpenHoldInput(BaseModel):
     case_id: UUID
     request_id: UUID  # idempotency key (becomes the case event's id)

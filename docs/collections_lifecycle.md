@@ -185,9 +185,10 @@ stateDiagram-v2
 
     state "04 Validation notice" as validation_notice {
         pre_print --> generate_notice: pass
-        generate_notice --> mail_notice: generated
+        generate_notice --> approve_notice: generated
+        approve_notice --> mail_notice: approved / not_required
     }
-    validation_notice --> Escalated: pre-print fail
+    validation_notice --> Escalated: pre-print fail, notice rejected or changes requested
     validation_notice --> pre_suit_collection: mailed
 
     state "05 Pre-suit (wait only)" as pre_suit_collection {
@@ -247,7 +248,8 @@ recording the approving attorney) → 03. Rejected → closing review.
 |---|---|---|---|
 | `pre_print` | check | Full mailing address, balance > 0, creditor, both scrubs clear | pass → next · fail → escalate |
 | `generate_notice` | document | **Gate:** sign-off present + no hold blocking `send_validation_notice`. Case data built from the database as of the moment the gate let the step run (a hold that blocked it does not age the letter date) (`build_case_data`, no AI; rules `documents.jurisdiction_timezone`, `lifecycle.validation.itemization`, `lifecycle.validation.period_end`) → newest approved L01 → PDF (Gotenberg) → stored encrypted → `documents` row (`source_type template:L01@v<n>`, status `approved`, linked to the pre-demand approval in the `document.generated` event with the letter date and rules used) + `document_template_uses`. Missing data fails naming every field (no values) → escalated | generated → next; failed → escalate |
-| `mail_notice` | integration (print vendor, **fake**) | **Gate:** also `contact_consumer`. Mailed only on the letter date (case time zone); later → nothing mailed. Mail only, never electronic → `integration_operations`, `communications`, `communication_deliveries`, document → final, `validation_notice.mailed` event | mailed → 05; letter_date_passed → `generate_notice` (new date). Plans pinned to definition versions from before 2026-11-25 have no `letter_date_passed` mapping: they escalate instead |
+| `approve_notice` | document_approval | The template's approval class (rules `documents.approval.*`) decides: L01 is `approved_once` → **not_required** (covered by the pre-demand sign-off). Any other class → the document goes `draft` → `review`, an `approvals` row pinned to its PDF sha256 (`target_type document`), durable wait for `make decide`; approved → document `approved`. See [document_approvals.md](document_approvals.md) | approved / not_required → next; changes_requested → escalate (fix the data, `resume` at `step:generate_notice`: rebuilt as version 2, v1 archived); rejected → escalate |
+| `mail_notice` | integration (print vendor, **fake**) | **Guard in code** (whatever the playbook says): only the latest version, status approved, stored file hashing to its sha256, approval pinned to that sha256 (or, approved_once, its covering approval) - else refused, nothing mailed. **Gate:** also `contact_consumer`. Mailed only on the letter date (case time zone); later → nothing mailed. Mail only, never electronic → `integration_operations`, `communications`, `communication_deliveries`, document → final, `validation_notice.mailed` event | mailed → 05; letter_date_passed → `generate_notice` (new date). Plans pinned to definition versions from before 2026-11-25 have no `letter_date_passed` mapping: they escalate instead |
 
 #### 05 Pre-suit collection (wait only)
 | Step | Kind | What happens | Outcomes → where |
@@ -376,10 +378,10 @@ case's L01 builds (`tests/integration/test_case_data.py`).
 | `agent_plans` | one per lifecycle run of a case: pins the definition version + Temporal workflow id |
 | `agent_tasks` | one per step run (+ one per escalation); `result_refs` holds the outcome |
 | `agent_executions` | one per agent run (notes extraction, checklist) |
-| `approvals` | approval steps; decided via `make decide` |
+| `approvals` | approval steps; document approvals (`target_type document`, `target_hash` = the PDF's sha256); decided via `make decide` |
 | `compliance_checks` | scrub results (`scrub.scra`, `scrub.lexisnexis`) |
 | `integrations`, `integration_operations` | every vendor call (idempotency key = the step's task id) |
-| `documents` | generated letters (encrypted file under `.data/objects/`) |
+| `documents` | generated letters (encrypted file under `.data/objects/`): draft → review → approved → final, or archived (superseded / rejected); a rebuild is the next version of the same family |
 | `communications`, `communication_deliveries` | mailed letters |
 | `case_deadlines` | timer steps (rule ref + calculation inputs) |
 | `case_events` (append-only) | everything: intake decision, stage entered, step completed, holds, approvals, checklist, documents, mailings, escalations, end |
@@ -394,6 +396,8 @@ make lifecycle case=SYN-00002                  # a seeded case (or NPF-... after
 make lifecycle case=SYN-00004 fake=lexisnexis=bankruptcy   # steer the fake vendors (dev only)
 make case-status case=SYN-00002                # state, stage, step, holds, every step's outcome
 make approvals                                 # pending approvals
+make doc-approvals                             # documents waiting for approval (exact PDF + sha256)
+make doc-show document=<id> by=attorney@example.com   # write the PDF to .data/review/ to read it
 make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
 make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."
 make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com

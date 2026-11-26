@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select, text
 
@@ -34,6 +34,7 @@ from app.db.session import Database
 from app.documents.pdf import html_to_pdf
 from app.documents.render import TemplateSet, render_html
 from app.documents.repository import client_document_settings, current_template_set
+from app.services.document_approvals import supersede
 from app.services.lifecycle import _event
 from app.storage import object_store
 
@@ -77,9 +78,12 @@ async def generate_case_document(
     correlation: UUID | None = None,
     event_details: dict[str, Any] | None = None,
     as_of: datetime | None = None,
+    supersedes: UUID | None = None,
 ) -> GeneratedDocument:
     """`parts`: the template set the data was built for (so build and render use the same
-    versions); `approval_id`: the approval that lets the document start `approved`."""
+    versions); `approval_id`: the approval that lets the document start `approved`;
+    `supersedes`: an earlier, not-final document this one replaces (next version, same family;
+    the old one is archived - decision D17)."""
     if status not in ("draft", "approved"):
         raise ConfigurationError(f"A new document starts as draft or approved, not {status!r}")
     if status == "approved" and approval_id is None:
@@ -115,7 +119,7 @@ async def generate_case_document(
                     versions=[],
                     created=False,
                 )
-        document = Document.new_root(
+        fields: dict[str, Any] = dict(
             case_id=case_id,
             document_type=template_key,
             title=parts.template.title,
@@ -127,8 +131,18 @@ async def generate_case_document(
             created_by_actor_type=actor_type,
             created_by_actor_id=actor_id,
         )
+        old = await session.get(Document, supersedes) if supersedes else None
+        if old is not None and old.status != "final":
+            document = Document(
+                id=uuid4(), document_family_id=old.document_family_id, version=old.version + 1,
+                **fields,
+            )  # fmt: skip
+        else:  # nothing to replace (or it was already sent): a new family
+            document = Document.new_root(**fields)
         session.add(document)
         await session.flush()
+        if old is not None and old.status != "final":
+            await supersede(session, old, document, "rebuilt")
         for part in parts.parts():
             session.add(DocumentTemplateUse(document_id=document.id, document_template_id=part.id))
         session.add(

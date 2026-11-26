@@ -40,8 +40,16 @@ from app.db.models import (
 from app.db.session import Database
 from app.documents.case_data import build_case_data, case_timezone, local_date
 from app.integrations import adapter_for
-from app.lifecycle.catalog import CHECKS, INTEGRATIONS, TEMPLATES
+from app.lifecycle.catalog import CHECKS, DOCUMENT_RELEASE_OPERATIONS, INTEGRATIONS, TEMPLATES
 from app.rules.repository import load_rule_set
+from app.services.document_approvals import (
+    APPROVED_ONCE,
+    approval_class,
+    covering_rule,
+    document_from_step,
+    mark_released,
+    require_releasable,
+)
 from app.services.documents import generate_case_document
 from app.services.lifecycle import _event
 from app.storage import object_store
@@ -205,8 +213,13 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
             ),
         }
         document: Document | None = None
-        if params.name == "mail_letter":
+        if params.name in DOCUMENT_RELEASE_OPERATIONS:
             document = await _document_from_step(session, params, params.params["document_step"])
+            # D28: whatever the playbook says, only the latest approved version, unchanged, with
+            # its approval pinned to this sha256 (or covered, for approved_once) leaves the firm.
+            await require_releasable(session, settings, document, params.plan_id)
+        if params.name == "mail_letter":
+            assert document is not None
             stale = await _letter_date_passed(session, case.id, document, now=params.as_of)
             if stale is not None:  # nothing mailed; the workflow regenerates the letter
                 return StepResult(outcome="letter_date_passed", detail=stale)
@@ -243,6 +256,20 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
             await session.flush()
             refs["compliance_check_id"] = str(check.id)
             detail = f"{params.provider}: {vendor.outcome}"
+        elif params.name == "file_document":  # stub: no real e-filing adapter yet
+            assert document is not None
+            await mark_released(session, document)
+            session.add(
+                _event(
+                    case.id,
+                    "document.filed",
+                    {"document_id": str(document.id), "provider_job_id": vendor.external_id},
+                    actor_type="vendor",
+                    correlation=params.task_id,
+                )
+            )
+            refs["document_id"] = str(document.id)
+            detail = f"filed via {params.provider} ({vendor.external_id})"
         else:  # mail_letter
             assert document is not None
             refs |= await _record_mailing(session, params, case, document, operation, vendor)
@@ -321,7 +348,7 @@ async def _record_mailing(
             submitted_at=func.now(),
         )
     )
-    await session.execute(update(Document).where(Document.id == document.id).values(status="final"))
+    await mark_released(session, document)
     event_type = params.params.get("event_type") or "letter.mailed"
     session.add(
         _event(
@@ -345,13 +372,18 @@ async def _record_mailing(
 # Template name in a workflow definition -> template key. `validation_notice` is the name older
 # definition versions (still pinned by running plans) use for the validation notice.
 LEGACY_TEMPLATE_NAMES = {"validation_notice": "L01"}
-# Templates the lifecycle may store as `approved` (D14): covered by the pre-demand approval.
-APPROVED_BY_PRE_DEMAND = {"L01"}
+# approved_once templates the builder can link to their covering approval today.
+PRE_DEMAND_APPROVAL_RULE = "lifecycle.approval.pre_demand"
 
 
 async def generate_document(db: Database, settings: Settings, params: StepInput) -> StepResult:
     """Build the case data (deterministic, from the database) and generate the document from
-    the firm's newest approved template: PDF, encrypted store, sha256, template versions."""
+    the firm's newest approved template: PDF, encrypted store, sha256, template versions.
+
+    Status from the template's approval class (rules `documents.approval.*`): approved_once ->
+    `approved`, linked to the covering case approval; any other class -> `draft` (a
+    document_approval step asks a person). A rebuild of this step's earlier, not-final document
+    becomes its next version and archives it (D17)."""
     template_key = LEGACY_TEMPLATE_NAMES.get(params.name, params.name)
     if template_key not in TEMPLATES:
         raise ConfigurationError(f"Unknown template {params.name!r}")
@@ -369,16 +401,24 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
                 detail=f"{existing.source_type}",
                 refs=_document_refs(existing.id, generated),
             )
-        as_of = params.as_of  # D9: when the gate passed; a retried activity gets the same value
-        if as_of is None:  # histories from before as_of was passed: the task's start
-            task = await session.get(AgentTask, params.task_id)
-            if task is None:
-                raise NotFoundError(f"Task {params.task_id} not found")
-            as_of = task.created_at
+        task = await session.get(AgentTask, params.task_id)
+        if task is None:
+            raise NotFoundError(f"Task {params.task_id} not found")
+        as_of = params.as_of or task.created_at  # D9: when the gate passed (older histories:
+        # the task's start); a retried activity gets the same value
+        rules = await load_rule_set(session)
+        approved = approval_class(rules, template_key) == APPROVED_ONCE
+        if approved and covering_rule(rules, template_key) != PRE_DEMAND_APPROVAL_RULE:
+            raise ConfigurationError(f"{template_key}: only pre-demand coverage is supported")
+        step = (task.input_refs or {}).get("step")
+        earlier = (
+            await document_from_step(session, params.plan_id, step, exclude_task=task.id)
+            if step
+            else None
+        )
     built = await build_case_data(
         db, params.case_id, template_key, as_of=as_of, plan_id=params.plan_id
     )
-    approved = template_key in APPROVED_BY_PRE_DEMAND
     if approved and built.approval_id is None:
         raise PermanentBusinessError(
             f"{template_key}: no approved attorney pre-demand review in this plan"
@@ -400,6 +440,7 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
         correlation=params.task_id,
         event_details=details,
         as_of=as_of,
+        supersedes=earlier.id if earlier is not None and earlier.status != "final" else None,
     )
     payload = {**details, **({"approval_id": str(built.approval_id)} if approved else {})}
     if not document.created:  # an overlapping attempt made it first: report that one

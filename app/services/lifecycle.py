@@ -391,6 +391,9 @@ async def withdraw_approval(db: Database, approval_id: UUID) -> None:
         await session.execute(
             update(Approval).where(Approval.id == approval_id).values(status="withdrawn")
         )
+        from app.services.document_approvals import withdraw_document_approval
+
+        await withdraw_document_approval(session, approval)  # its document goes back to draft
         session.add(
             _event(
                 approval.case_id,

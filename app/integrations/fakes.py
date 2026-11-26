@@ -43,4 +43,5 @@ FAKE_ADAPTERS: dict[str, FakeAdapter] = {
     "print_vendor": FakeAdapter(
         "print_vendor", "print_mail", "Print & mail vendor (fake)", "mailed"
     ),
+    "court_efile": FakeAdapter("court_efile", "efile", "Court e-filing (fake)", "filed"),
 }

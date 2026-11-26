@@ -58,6 +58,7 @@ with workflow.unsafe.imports_passed_through():
         INTERRUPTED,
         BeginStepInput,
         DeadlineInput,
+        DocumentApprovalInput,
         EscalateInput,
         EventReported,
         FinishPlanInput,
@@ -543,6 +544,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             return await self._wait(step, task_id)
         if step.kind == "approval":
             return await self._approval(step, task_id)
+        if step.kind == "document_approval":
+            return await self._document_approval(step, task_id)
         return await self._agent(step, task_id)
 
     async def _approval(self, step: Step, task_id: UUID) -> StepResult:
@@ -559,7 +562,47 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             ),
             **ACTIVITY,
         )
-        # Durable wait: no worker is held; survives restarts; resumes on the Update.
+        decision = await self._await_decision(approval_id)
+        if decision is None:  # a hold routed the case elsewhere
+            return StepResult(outcome=INTERRUPTED)
+        if decision.status == "changes_requested":
+            self._feedback = self._decision_notes
+        return StepResult(
+            outcome=decision.status,
+            detail=f"{decision.status} by reviewer",
+            refs={"approval_id": str(approval_id)},
+        )
+
+    async def _document_approval(self, step: Step, task_id: UUID) -> StepResult:
+        """Approve the exact PDF an earlier step made. Who approves (or whether anyone must)
+        comes from the template's approval class in the firm rules, not from the playbook."""
+        assert self._case_id is not None and self._plan is not None
+        request = await workflow.execute_activity_method(
+            LifecycleActivities.request_document_approval,
+            DocumentApprovalInput(
+                case_id=self._case_id,
+                plan_id=self._plan.plan_id,
+                task_id=task_id,
+                document_step=step.document_step or "",
+                title=step.title,
+            ),
+            **ACTIVITY,
+        )
+        if request.not_required:
+            return StepResult(outcome="not_required", detail=request.detail, refs=request.refs)
+        assert request.approval_id is not None
+        decision = await self._await_decision(request.approval_id)
+        if decision is None:
+            return StepResult(outcome=INTERRUPTED)
+        return StepResult(
+            outcome=decision.status,
+            detail=f"{decision.status} by reviewer",
+            refs={"approval_id": str(request.approval_id)},
+        )
+
+    async def _await_decision(self, approval_id: UUID) -> DecisionRecorded | None:
+        """Durable wait for a person's decision: no worker is held; survives restarts; resumes
+        on the Update. None (and the approval withdrawn) when a hold routed the case away."""
         self._state = "awaiting_approval"
         self._pending_approval_id = approval_id
         self._decision = None
@@ -571,19 +614,13 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         decision, self._decision = self._decision, None
         self._pending_approval_id = None
         self._state = "running"
-        if decision is None:  # a hold routed the case elsewhere
+        if decision is None:
             await workflow.execute_activity_method(
                 LifecycleActivities.withdraw_approval, approval_id, **ACTIVITY
             )
-            return StepResult(outcome=INTERRUPTED)
+            return None
         self._last_reviewer_id = decision.reviewer_user_id
-        if decision.status == "changes_requested":
-            self._feedback = self._decision_notes
-        return StepResult(
-            outcome=decision.status,
-            detail=f"{decision.status} by reviewer",
-            refs={"approval_id": str(approval_id)},
-        )
+        return decision
 
     async def _wait(self, step: Step, task_id: UUID) -> StepResult:
         assert self._case_id is not None

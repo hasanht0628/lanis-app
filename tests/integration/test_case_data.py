@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 from collections.abc import AsyncIterator
@@ -28,9 +29,15 @@ from app.db.session import Database
 from app.documents.case_data import CaseDataError, build_case_data
 from app.documents.pdf import html_to_pdf
 from app.documents.render import render_html, schema_errors
+from app.services.document_approvals import (
+    DocumentNotReleasableError,
+    export_for_review,
+    require_releasable,
+)
 from app.services.documents import generate_case_document
 from app.services.intake import run_intake
 from app.services.lifecycle_steps import _letter_date_passed
+from app.storage import object_store
 from tests.support.fake_extractor import fake_extractor_model
 from tests.support.firm_config import load_firm_config
 from tests.support.intake_expectations import PLACEMENT_FILE
@@ -222,3 +229,70 @@ async def test_accepted_npf_cases(env: dict[str, Any]) -> None:
     assert schema_errors(built.parts.schema, built.data) == []
     pdf = await html_to_pdf(env["settings"], render_html(built.parts, built.data))
     assert pdf.startswith(b"%PDF")
+
+
+async def test_the_release_guard_refuses_what_is_not_approved_as_it_is(
+    env: dict[str, Any],
+) -> None:
+    """D28: mail / file steps call require_releasable before any vendor call."""
+    target = await case_id(env, "SYN-00003")
+    built = await build_case_data(env["db"], target, "L01", as_of=AS_OF)
+
+    async def make(**kwargs: Any) -> Document:
+        made = await generate_case_document(
+            env["db"], env["settings"], case_id=target, template_key="L01", data=built.data,
+            parts=built.parts, as_of=AS_OF, **kwargs,
+        )  # fmt: skip
+        async with env["db"].session() as session:
+            found = await session.get(Document, made.document_id)
+            assert found is not None
+            return found
+
+    async def refused(document: Document, reason: str) -> None:
+        async with env["db"].session() as session:
+            fresh = await session.get(Document, document.id)
+            assert fresh is not None
+            with pytest.raises(DocumentNotReleasableError, match=reason):
+                await require_releasable(session, env["settings"], fresh, None)
+
+    draft = await make()
+    await refused(draft, "is draft, not approved")
+
+    # approved_once (L01) needs its covering pre-demand approval; a random id is not one.
+    uncovered = await make(status="approved", approval_id=uuid4())
+    await refused(uncovered, "no approved lifecycle.approval.pre_demand covers it")
+
+    # The stored file no longer hashes to the document's sha256.
+    other_key, _ = await object_store(env["settings"]).put_bytes("documents", b"%PDF-other")
+    await fetch(env, "UPDATE documents SET storage_key = $1 WHERE id = $2", other_key, uncovered.id)
+    await refused(uncovered, "stored file does not match its sha256")
+
+    # A rebuilt draft supersedes the old one: the old version can never be sent.
+    rebuilt = await make(supersedes=draft.id)
+    assert (rebuilt.version, rebuilt.document_family_id) == (2, draft.id)
+    await refused(draft, "superseded by version 2")
+    rows = await fetch(env, "SELECT status FROM documents WHERE id = $1", draft.id)
+    assert rows[0]["status"] == "archived"
+
+
+async def test_doc_show_writes_the_exact_pdf_and_records_the_viewer(
+    env: dict[str, Any], tmp_path: Path
+) -> None:
+    target = await case_id(env, "SYN-00006")
+    built = await build_case_data(env["db"], target, "L01", as_of=AS_OF)
+    made = await generate_case_document(
+        env["db"], env["settings"], case_id=target, template_key="L01", data=built.data,
+        parts=built.parts, as_of=AS_OF,
+    )  # fmt: skip
+    viewer = (await fetch(env, "SELECT id FROM users WHERE email = 'attorney@example.com'"))[0]
+    path, document = await export_for_review(
+        env["db"], env["settings"], made.document_id, tmp_path, viewer_user_id=viewer["id"]
+    )
+    assert path.name == "SYN-00006-L01-v1.pdf"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == document.sha256 == made.sha256
+    [viewed] = await fetch(
+        env, "SELECT actor_type, actor_id, payload FROM case_events WHERE case_id = $1 "
+        "AND event_type = 'document.viewed'", target,
+    )  # fmt: skip
+    assert (viewed["actor_type"], viewed["actor_id"]) == ("human", viewer["id"])
+    assert json.loads(viewed["payload"])["sha256"] == made.sha256

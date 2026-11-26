@@ -102,7 +102,8 @@ deploy/                                 Postgres init + Temporal dynamic config 
   the rest; with `case=` it tries each template against that case's data).
 * Intake: `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc" [lifecycle=true]`.
 * Lifecycle: `make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]`, `make case-status`,
-  `make approvals`, `make decide ...`, `make case-event ...`, `make release-hold ...`, `make resume ...`.
+  `make approvals`, `make doc-approvals`, `make doc-show document=<id> [by=<email>]`,
+  `make decide ...`, `make case-event ...`, `make release-hold ...`, `make resume ...`.
 * Quality: `make test` (unit + workflow, no Docker), `make test-integration` (needs `make up`),
   `make test-live` (real Claude, costs money), `make eval-intake` (22-case scorecard, real Claude),
   `make lint` / `make fmt` (ruff, line length 100).
@@ -282,7 +283,11 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * **Catalog** (`app/lifecycle/catalog.py`): the building blocks and the outcomes each can return.
   Checks: `intake_outcome`, `scrub_freshness`, `pre_print`. Integrations: `dmdc/scra_check`,
   `lexisnexis/consumer_scrub`, `print_vendor/mail_letter`. Agent: `pre_demand_checklist`. Action:
-  `release_hold`. Templates: `L01` (keys of the template package). Plus approval and wait.
+  `release_hold`. Templates: `L01` (keys of the template package). Plus approval, wait and
+  `document_approval` (outcomes approved / not_required / changes_requested / rejected).
+  `court_efile/file_document` is a stub (fake files instantly). `DOCUMENT_RELEASE_OPERATIONS`
+  (mail_letter, file_document) must come after a document_approval step for their
+  `params.document_step` (load refuses the definition otherwise).
   `failed` = system failure (escalates unless mapped). `print_vendor/mail_letter` also returns
   `letter_date_passed` (the letter is mailed only on its letter date; the definition sends it
   back to `generate_notice`).
@@ -300,6 +305,9 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
     `submit_decision`; a routing hold withdraws it.
   * wait: `open_deadline` (rule: days after the latest `from_event`) → timer → `complete_deadline`.
   * agent: `prepare_agent` → durable agent run → `record_agent_result` (outcome by code).
+  * document_approval: `request_document_approval` (class from rules: approved_once ->
+    not_required; else an `approvals` row pinned to the PDF sha256, document -> review), then
+    the same durable wait (`_await_decision`).
   * check / integration / document / action: one activity each.
 * **Holds at any time:** `report_event` opens the event's hold; one with `on_open` interrupts the
   current step (approval withdrawn, timer stopped) and routes the case. `release_hold` checks the
@@ -308,13 +316,24 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `stage:` / `step:` / `end:`.
 * **Approvals** (`app/services/approvals.py`): `record_decision` (role from the step's rule +
   DB trigger), `submit_decision` (finds the workflow via the plan, sends the Update),
-  `list_pending`.
+  `list_pending`. Document approvals target the document, so the waiting task is found via
+  `agent_tasks.result_refs.approval_id` (`document_approvals.approval_task`).
+* **Document approvals** (`app/services/document_approvals.py`, plan + class table in
+  `docs/document_approvals.md`, decisions D17-D29): classes approved_once (L01 only),
+  staff_send (reviewer/attorney), attorney_review, attorney_signs as rules `documents.approval.*`
+  (never the manifest text). Status draft -> review -> approved -> final; changes_requested ->
+  draft, rejected / superseded -> archived (+ `document.superseded`). A decision is recorded only
+  while the document and its stored file still match the approval's sha256, and moves the
+  document's status in the same transaction. `require_releasable` (D28) runs in every mail /
+  file call. Operators cannot approve (trigger). Test switch: a changed `documents.approval.classes`
+  rule version (L01 -> attorney_review), synced in the test.
 * **Fake vendors** return "clear"/"mailed" unless `accounts.extra_data.fake_vendor` says otherwise;
   refused outside local/test.
 * **Validation notice** (`generate_notice`, `lifecycle_steps.generate_document`): `build_case_data`
   as of when the gate let the step run (`StepInput.as_of` = `workflow.now()`; older histories fall back to the task's `created_at`) -> `generate_case_document(L01)` -> PDF, encrypted, sha256,
   `document_template_uses`; status `approved` (L01 only, decision D14), linked to the approved
-  pre-demand review (`approval_id`, `letter_date`, rules used on the `document.generated` event and
+  pre-demand review (status from the class rule: approved_once -> approved, else draft; a rebuild
+  of the step's earlier not-final document becomes its next version) (`approval_id`, `letter_date`, rules used on the `document.generated` event and
   the step's `result_refs`). Missing data -> `CaseDataError` (fields + reasons, no values) ->
   escalated. One document per step task (advisory lock + re-check in `generate_case_document`).
   Older definition versions' name `validation_notice` maps to L01; plans pinned to those versions
@@ -328,6 +347,8 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `documents.jurisdiction_timezone` (OH only), `lifecycle.validation.itemization` (charge-off
   date, client-reported figures, fail if not reported, must reconcile),
   `lifecycle.validation.period_end` (+5 business days +30, holiday lists per year).
+  Document approval rules (owner 2026-11-26): `documents.approval.classes` (all 56 templates),
+  `.approved_once` (covered_by), `.staff_send`, `.attorney_review`, `.attorney_signs`.
 
 ## 11. Document templates (app/documents, document_templates/, revision 9)
 

@@ -172,6 +172,16 @@ stages:
         outcomes:
           generated: next
 
+      - id: approve_notice
+        kind: document_approval
+        title: Approve the validation notice (the exact PDF)
+        document_step: generate_notice
+        outcomes:
+          approved: next # a person approved this exact PDF (pinned to its sha256)
+          not_required: next # approved_once (L01): covered by the attorney pre-demand review
+          changes_requested: escalate # fix the data, then resume at step:generate_notice (D24)
+          rejected: escalate # usually bad data, not a reason to close (D23)
+
       - id: mail_notice
         kind: integration
         title: Print and mail the validation notice (mail only, never electronic)

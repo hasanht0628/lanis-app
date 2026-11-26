@@ -216,3 +216,113 @@ rules:
         "2026": ["2026-01-01", "2026-01-19", "2026-02-16", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07", "2026-10-12", "2026-11-11", "2026-11-26", "2026-12-25"]
         "2027": ["2027-01-01", "2027-01-18", "2027-02-15", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25", "2027-12-24"]
       needs_attorney_confirmation: true
+
+  # ------------------------------------------------------------ document approvals (piece 6)
+  # Who must approve each generated document before it is mailed or filed. Owner decisions
+  # 2026-11-26 (docs/case_data_decisions.md D17-D29, table in docs/document_approvals.md).
+  # The class decides; the playbook only places the approval step. Mail / file steps re-check
+  # in code (D28), so an edited playbook cannot skip an approval.
+  - rule_key: documents.approval.classes
+    description: Approval class of every document template. A template without a class cannot be generated.
+    capability: generate_document
+    enforcement_type: require_approval
+    parameters:
+      by_template:
+        L01: approved_once
+        L03: staff_send
+        L06: staff_send
+        L07: staff_send
+        L08: staff_send
+        L09: staff_send
+        L10: staff_send
+        L11: staff_send
+        L12: staff_send
+        L13: staff_send
+        L14: staff_send
+        L16: staff_send
+        AMX02: staff_send
+        C02: attorney_review
+        C05: attorney_review
+        C21: attorney_review
+        C27: attorney_review
+        L02: attorney_review
+        L04: attorney_review
+        L05: attorney_review
+        L15: attorney_review
+        L17: attorney_review
+        L18: attorney_review
+        L22: attorney_review
+        AMX01: attorney_review
+        BOA02: attorney_review
+        C01: attorney_signs
+        C03: attorney_signs
+        C04: attorney_signs
+        C06: attorney_signs
+        C07: attorney_signs
+        C08: attorney_signs
+        C09: attorney_signs
+        C10: attorney_signs
+        C11: attorney_signs
+        C12: attorney_signs
+        C13: attorney_signs
+        C14: attorney_signs
+        C15: attorney_signs
+        C16: attorney_signs
+        C17: attorney_signs
+        C18: attorney_signs
+        C19: attorney_signs
+        C20: attorney_signs
+        C22: attorney_signs
+        C23: attorney_signs
+        C24: attorney_signs
+        C25: attorney_signs
+        C26: attorney_signs
+        C28: attorney_signs
+        L19: attorney_signs
+        L20: attorney_signs
+        L21: attorney_signs
+        BOA01: attorney_signs
+        MID01: attorney_signs
+        MID02: attorney_signs
+      source: Owner decisions 2026-11-26 (docs/document_approvals.md)
+      needs_attorney_confirmation: true
+
+  - rule_key: documents.approval.approved_once
+    description: Template approved once by an attorney; each document is covered by an approval of its case (no per-document approval).
+    capability: send_document
+    enforcement_type: require_approval
+    parameters:
+      covered_by: {L01: lifecycle.approval.pre_demand}
+      source: Owner decisions 2026-11-25 (D14), 2026-11-26 (D27)
+      needs_attorney_confirmation: true
+
+  - rule_key: documents.approval.staff_send
+    description: A reviewer or attorney approves each document (the exact PDF) before it is sent.
+    capability: send_document
+    enforcement_type: require_approval
+    parameters:
+      approval_type: document_review
+      approver_roles: [reviewer, attorney]
+      source: Owner decisions 2026-11-26 (D20, D21)
+
+  - rule_key: documents.approval.attorney_review
+    description: An attorney approves each document (the exact PDF) before it is sent or filed.
+    capability: send_document
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review
+      approver_roles: [attorney]
+      source: Owner decisions 2026-11-26 (D27)
+      needs_attorney_confirmation: true
+
+  - rule_key: documents.approval.attorney_signs
+    description: An attorney approves each document (the exact PDF) and is its signer.
+    capability: send_document
+    enforcement_type: require_approval
+    parameters:
+      approval_type: legal_filing
+      approval_type_by_template: {C04: judgment, C06: judgment, C10: judgment, MID02: judgment, C13: enforcement, C22: enforcement, C23: enforcement, C24: enforcement, C28: enforcement, L19: attorney_review, L20: attorney_review, L21: attorney_review, BOA01: attorney_review}
+      approver_roles: [attorney]
+      signer: approver
+      source: Owner decisions 2026-11-26 (D18, D27)
+      needs_attorney_confirmation: true

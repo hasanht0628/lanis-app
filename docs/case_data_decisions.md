@@ -22,9 +22,23 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | D11 | Account type wording (C01, C19) lives in **client settings** (`account_type_labels`), versioned with the template package | owner, 2026-11-25 | wording is O4 |
 | D12 | Names print **exactly as stored** (no title-casing). A consumer name that exactly fills the client's name field (NPF: 43 characters) is treated as cut off: intake FLAGs it (`name_may_be_truncated`) and the builder refuses it | owner, 2026-11-25 | overrides the client's test case 003945353 (CSV says ACCEPT; now FLAG) |
 | D13 | Attorney bar number and phone go in the firm settings file (`config/firm.json`, `attorneys` keyed by email). No schema change | owner, 2026-11-25 | not built yet (no court document is buildable) |
-| D14 | L01 is stored as `approved`, linked to the approved attorney pre-demand review (approval id on the step result and the `document.generated` event). Every other template starts as `draft` according to its review field; court filings always need a per-document attorney approval | owner, 2026-11-25 | |
+| D14 | (built in piece 6 as class `approved_once`, D27) L01 is stored as `approved`, linked to the approved attorney pre-demand review (approval id on the step result and the `document.generated` event). Every other template starts as `draft` according to its review field; court filings always need a per-document attorney approval | owner, 2026-11-25 | |
 | D15 | Co-borrowers: **not decided** until a real placement file shows them (one consumer per case today) | owner, 2026-11-25 | see O6 |
 | D16 | Garnishments: **deferred**; no stage needs them yet | owner, 2026-11-25 | see O7 |
+| D17 | A superseded document version becomes `archived` with a `document.superseded` case event naming its replacement (no schema change) | owner, 2026-11-26 | docs/document_approvals.md |
+| D18 | C06 Default Judgment Entry: the attorney signs (`attorney_signs`) | owner, 2026-11-26 | |
+| D19 | L11 Recurring Payment Authorization (ACH): must include a schedule of all future payments and be signed by the consumer | owner, 2026-11-26 | template change: O13 |
+| D20 | Document approvers are reviewer and attorney only (no operators, no trigger change) | owner, 2026-11-26 | |
+| D21 | "Staff may send once the template is approved" letters are approved per document (`staff_send`) until the data has proven reliable | owner, 2026-11-26 | L03, L08, L09, L10, L12, L14, L16 |
+| D22 | C05 SCRA affidavit: a second, named sign-off by the person who ran or reviewed that DMDC result (reviewed the vendor report is the standard) - checked in code, not just by role | owner, 2026-11-26 | needs who-reviewed-the-report data: O14 |
+| D23 | One approval per document; packets later. A rejected document escalates (bad data, not a closing reason) | owner, 2026-11-26 | |
+| D24 | Changes requested escalates: someone fixes the data, then `resume` at the generate step (a rebuild from unchanged data gives the same PDF). Later, documents with attorney-written text go back to their drafting step | owner, 2026-11-26 | |
+| D25 | L06, L07, AMX02: `staff_send` plus a deterministic rule that blocks the letter when the amount is outside the client's settlement authority | owner, 2026-11-26 | rule + data: O15 |
+| D26 | BOA02 and L15 are approved per document (`attorney_review`) | owner, 2026-11-26 | |
+| D27 | Approval classes: approved_once (L01 only, covered by the pre-demand approval), staff_send, attorney_review, attorney_signs, as firm rules `documents.approval.*`; who approves comes from the rules, never the manifest text | owner, 2026-11-26 | table in docs/document_approvals.md |
+| D28 | Mail and file steps refuse any document that is not the latest approved version, whose stored bytes do not hash to its sha256, or whose approval is not pinned to that sha256 - in code, whatever the playbook says | owner, 2026-11-26 | |
+| D29 | Missing roles map to existing ones: supervisor and compliance manager -> attorney; the SCRA affiant is the named-person check (D22), not a role | owner, 2026-11-26 | |
+| D30 | Keep the client-specific templates (AMX01-02, BOA01-02, MID01-02): they carry wording those clients require | owner, 2026-11-26 | was O12 |
 
 ## Open
 
@@ -41,3 +55,6 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | O9 | Received dates for disputes / cease / hardship / complaints: proposed `payload.received_on` on those events (today only the time it was reported) | owner | L02, L04, L05, L14, L15, L17, L18 |
 | O10 | Firm rules P7-P20 in the field map (letter signer, mini-Miranda, settlement windows, hardship list, litigation defaults, judgment interest, garnishment defaults) | attorney | the letters and court documents that use them |
 | O11 | Gap homes G3-G5, G9-G11, G14, G15, G17 in the field map (all existing columns / package settings) | owner | the templates listed there |
+| O13 | L11 template change: schedule of all future ACH payments (`plan.payments[]` in the case schema) + consumer signature block, and a "signed authorization received" wait before the first debit | attorney (wording) / owner | L11 |
+| O14 | Record who reviewed each DMDC report (e.g. a `scrub.reviewed` case event by user), so C05's named sign-off can be checked | owner | C05 |
+| O15 | Client settlement authority (per client: max discount / min percent, by balance band?) as firm rules, and where the offered amount is stored | owner / clients | L06, L07, AMX02 |
