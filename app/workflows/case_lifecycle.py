@@ -45,7 +45,7 @@ with workflow.unsafe.imports_passed_through():
         pre_demand_checklist_agent,
     )
     from app.agents.pre_demand.contracts import ChecklistDeps
-    from app.lifecycle.catalog import SYSTEM_FAILURE
+    from app.lifecycle.catalog import ELAPSED, SYSTEM_FAILURE
     from app.lifecycle.definition import (
         Step,
         Target,
@@ -56,10 +56,13 @@ with workflow.unsafe.imports_passed_through():
     from app.workflows.contracts.approvals import DecisionInput, DecisionRecorded
     from app.workflows.contracts.lifecycle import (
         INTERRUPTED,
+        AwaitInput,
         BeginStepInput,
+        CloseDeadlineInput,
         DeadlineInput,
         DocumentApprovalInput,
         EscalateInput,
+        EventRecorded,
         EventReported,
         FinishPlanInput,
         FinishStepInput,
@@ -74,6 +77,7 @@ with workflow.unsafe.imports_passed_through():
         PrepareAgentInput,
         RecordAgentFailureInput,
         RecordAgentResultInput,
+        RecordEventInput,
         RecordResumeInput,
         ReleaseHoldInput,
         ReleaseHoldRequest,
@@ -81,6 +85,7 @@ with workflow.unsafe.imports_passed_through():
         RequestApprovalInput,
         ResumeInput,
         ResumeRecorded,
+        SeenEvent,
         StartPlanInput,
         StepInput,
         StepResult,
@@ -129,6 +134,9 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         self._holds_version = 0
         self._blocked_by: list[str] = []
         self._waiting_until: Any = None
+        # reported events (await steps look at the ones after the step began)
+        self._event_seq = 0
+        self._reported: list[tuple[int, SeenEvent]] = []
         # escalation
         self._escalation_reason: str | None = None
         self._escalation_task_id: UUID | None = None
@@ -189,9 +197,54 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
     @workflow.update
     async def report_event(self, event: ReportEventInput) -> EventReported:
         spec = self._require_running()
-        hold_type = spec.events[event.event_type].hold
-        hold_spec = spec.holds[hold_type]
+        definition = spec.events[event.event_type]
         assert self._case_id is not None
+        recorded: EventRecorded | None = None
+        if workflow.patched("record-reported-events"):
+            # Every report is a case event named after the event (who may report it is checked
+            # there); an await step can then find it. Unverified reports resolve nothing (D35).
+            recorded = await workflow.execute_activity_method(
+                LifecycleActivities.record_event,
+                RecordEventInput(
+                    case_id=self._case_id,
+                    request_id=workflow.uuid4(),
+                    event_type=event.event_type,
+                    title=definition.title,
+                    reported_by_roles=list(definition.reported_by),
+                    needs_verification=definition.needs_verification,
+                    dated=definition.dated,
+                    source=event.source,
+                    reported_by_user_id=event.reported_by_user_id,
+                    source_reference=event.source_reference,
+                    occurred_on=event.occurred_on,
+                    note=event.note,
+                ),
+                **ACTIVITY,
+            )
+            if recorded.verified:
+                self._event_seq += 1
+                seen = SeenEvent(event_id=recorded.event_id, event_type=event.event_type)
+                self._reported.append((self._event_seq, seen))
+            if recorded.late_for_deadline and self._state != "ended" and self._interrupt is None:
+                # D33: it happened before a deadline that has already run out: a person decides.
+                self._interrupt = parse_transition(
+                    "escalate", spec, self._stage or spec.start_stage, None
+                )
+                self._interrupt_reason = (
+                    f"{event.event_type} happened on or before deadline "
+                    f"{recorded.late_for_deadline}, but was reported after it ran out"
+                )
+            # D40: an unverified report can make a case safer, never move it forward - it still
+            # opens its hold (a hold only stops actions), but it resolves no await (above).
+            if definition.hold is None:
+                return EventReported(
+                    event_type=event.event_type,
+                    event_id=recorded.event_id,
+                    verified=recorded.verified,
+                )
+        hold_type = definition.hold
+        assert hold_type is not None
+        hold_spec = spec.holds[hold_type]
         hold = await workflow.execute_activity_method(
             LifecycleActivities.open_hold,
             OpenHoldInput(
@@ -203,7 +256,9 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 source="event",
                 event_type=event.event_type,
                 reported_by_user_id=event.reported_by_user_id,
-                note=event.note,
+                note=event.note
+                if recorded is None or recorded.verified
+                else f"(unverified {event.source} report) {event.note or ''}".strip(),
             ),
             **ACTIVITY,
         )
@@ -213,13 +268,22 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 hold_spec.on_open, spec, self._stage or spec.start_stage, None
             )
             self._interrupt_reason = f"{hold_type} hold opened ({event.event_type})"
-        return EventReported(event_type=event.event_type, hold=hold)
+        return EventReported(
+            event_type=event.event_type,
+            hold=hold,
+            event_id=recorded.event_id if recorded else None,
+            verified=recorded.verified if recorded else True,
+        )
 
     @report_event.validator
     def _validate_event(self, event: ReportEventInput) -> None:
         spec = self._require_running()
         if event.event_type not in spec.events:
             raise ValueError(f"Unknown event {event.event_type!r}; known: {sorted(spec.events)}")
+        if event.source == "person" and event.reported_by_user_id is None:
+            raise ValueError("A person reporting an event must be named")
+        if spec.events[event.event_type].dated and event.occurred_on is None:
+            raise ValueError(f"{event.event_type} needs occurred_on (the date it happened)")
 
     @workflow.update
     async def release_hold(self, request: ReleaseHoldInput) -> HoldReleased:
@@ -546,6 +610,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             return await self._approval(step, task_id)
         if step.kind == "document_approval":
             return await self._document_approval(step, task_id)
+        if step.kind == "await":
+            return await self._await(step, task_id)
         return await self._agent(step, task_id)
 
     async def _approval(self, step: Step, task_id: UUID) -> StepResult:
@@ -640,6 +706,14 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 )
         self._waiting_until = None
         if self._interrupt is not None:
+            if workflow.patched("cancel-deadline-on-interrupt"):  # D37: never left open
+                await workflow.execute_activity_method(
+                    LifecycleActivities.close_deadline,
+                    CloseDeadlineInput(
+                        deadline_id=info.deadline_id, status="cancelled", reason="interrupted"
+                    ),
+                    **ACTIVITY,
+                )
             return StepResult(outcome=INTERRUPTED)
         await workflow.execute_activity_method(
             LifecycleActivities.complete_deadline, info.deadline_id, **ACTIVITY
@@ -648,6 +722,81 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             outcome="elapsed",
             detail=f"until {info.due_at.isoformat()} ({info.rule_ref})",
             refs={"deadline_id": str(info.deadline_id)},
+        )
+
+    def _seen_since(self, events: list[str], seq: int) -> SeenEvent | None:
+        """The first verified awaited event reported after sequence number `seq`."""
+        for number, seen in self._reported:
+            if number > seq and seen.event_type in events:
+                return seen
+        return None
+
+    async def _await(self, step: Step, task_id: UUID) -> StepResult:
+        """Wait for the first of `events` or the deadline, whichever comes first. Events reported
+        before the step began (since the deadline's counting start) are found by open_await;
+        events reported while it runs are in self._reported. A routing hold interrupts it.
+        The deadline is always closed: cancelled (event / interrupt) or completed (elapsed)."""
+        assert self._case_id is not None
+        events = list(step.events or [])
+        began = self._event_seq
+        opened = await workflow.execute_activity_method(
+            LifecycleActivities.open_await,
+            AwaitInput(
+                case_id=self._case_id,
+                task_id=task_id,
+                rule_key=step.deadline_rule or "",
+                events=events,
+            ),
+            **ACTIVITY,
+        )
+        deadline = opened.deadline
+        matched = opened.already or self._seen_since(events, began)
+        if matched is None and self._interrupt is None:
+            self._state = "waiting"
+            self._waiting_until = deadline.due_at
+            remaining = deadline.due_at - workflow.now()
+            if remaining > timedelta(0):
+                # Durable timer; survives restarts; an awaited event or a routing hold ends it.
+                with contextlib.suppress(TimeoutError):
+                    await workflow.wait_condition(
+                        lambda: (
+                            self._interrupt is not None
+                            or self._seen_since(events, began) is not None
+                        ),
+                        timeout=remaining,
+                    )
+            self._waiting_until = None
+            self._state = "running"
+            matched = self._seen_since(events, began)
+        if self._interrupt is not None:
+            await self._close_deadline(deadline.deadline_id, "cancelled", "interrupted", None)
+            return StepResult(outcome=INTERRUPTED)
+        if matched is not None:
+            await self._close_deadline(deadline.deadline_id, "cancelled", "event", matched)
+            return StepResult(
+                outcome=matched.event_type,
+                detail=f"{matched.event_type} before {deadline.due_at.isoformat()}",
+                refs={"deadline_id": str(deadline.deadline_id), "event_id": str(matched.event_id)},
+            )
+        await self._close_deadline(deadline.deadline_id, "completed", "elapsed", None)
+        return StepResult(
+            outcome=ELAPSED,
+            detail=f"no {', '.join(events)} by {deadline.due_at.isoformat()} ({deadline.rule_ref})",
+            refs={"deadline_id": str(deadline.deadline_id)},
+        )
+
+    async def _close_deadline(
+        self, deadline_id: UUID, status: str, reason: str, event: SeenEvent | None
+    ) -> None:
+        await workflow.execute_activity_method(
+            LifecycleActivities.close_deadline,
+            CloseDeadlineInput(
+                deadline_id=deadline_id,
+                status=status,  # type: ignore[arg-type]
+                reason=reason,
+                event=event,
+            ),
+            **ACTIVITY,
         )
 
     async def _agent(self, step: Step, task_id: UUID) -> StepResult:

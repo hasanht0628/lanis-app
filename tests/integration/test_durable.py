@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import asyncpg
 import pytest
@@ -34,8 +36,10 @@ from app.orchestration.worker import build_worker
 from app.services.approvals import submit_decision
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow
 from app.workflows.contracts.intake import IntakeInput
-from app.workflows.contracts.lifecycle import LifecycleInput
+from app.workflows.contracts.lifecycle import LifecycleInput, ReportEventInput
 from app.workflows.intake import PlacementIntakeWorkflow
+from tests.support.await_playbook import WORKFLOW_KEY as AWAIT_WORKFLOW_KEY
+from tests.support.await_playbook import install as install_await_playbook
 from tests.support.durable import outcomes_by_case, subset_file
 from tests.support.fake_checklist import fake_checklist_model
 from tests.support.fake_extractor import fake_extractor_model
@@ -306,6 +310,58 @@ async def test_a_pending_lifecycle_approval_survives_a_worker_restart(env: dict[
         await handle.terminate("test done")
     mails = await fetch(env, "SELECT count(*) FROM communications WHERE case_id = $1", case_id)
     assert mails[0][0] == 1  # mailed exactly once
+
+
+async def test_an_await_survives_a_worker_restart(env: dict[str, Any]) -> None:
+    """The TEST-ONLY "answer or 28 days" playbook on the real server: the worker goes away while
+    the await waits; a new worker picks it up and the answer still ends it."""
+    await install_await_playbook(env["db"])
+    target = (await fetch(env, "SELECT id FROM cases WHERE case_number = 'SYN-00002'"))[0]["id"]
+    await fetch(
+        env,
+        "INSERT INTO case_events (case_id, event_type, actor_type, payload, occurred_at) "
+        "VALUES ($1, 'service_completed', 'system', '{}'::jsonb, now() - interval '2 days')",
+        target,
+    )
+    users = {r["email"]: r["id"] for r in await fetch(env, "SELECT email, id FROM users")}
+    task_queue = f"durable-{uuid4().hex[:8]}"
+
+    async def progress_until(handle: Any, state: str) -> Any:
+        async with asyncio.timeout(60):
+            while (p := await handle.query(CaseLifecycleWorkflow.progress)).state != state:  # noqa: ASYNC110
+                await asyncio.sleep(0.3)
+        return p
+
+    async with worker(env, task_queue):
+        handle = await env["client"].start_workflow(
+            CaseLifecycleWorkflow.run,
+            LifecycleInput(case_id=target, workflow_key=AWAIT_WORKFLOW_KEY),
+            id=f"lifecycle-test-{uuid4().hex}",
+            task_queue=task_queue,
+        )
+        ready = await progress_until(handle, "awaiting_approval")
+        await submit_decision(
+            env["client"], env["db"], approval_id=ready.pending_approval_id,
+            reviewer_user_id=users["reviewer@example.com"], decision="approve", notes=None,
+        )  # fmt: skip
+        waiting = await progress_until(handle, "waiting")
+        assert waiting.step == "await_answer" and waiting.waiting_until is not None
+    # No worker: the 28-day timer is held by Temporal, nothing is lost.
+    assert (await handle.describe()).status == WorkflowExecutionStatus.RUNNING
+    async with worker(env, task_queue):  # a new worker
+        await handle.execute_update(
+            CaseLifecycleWorkflow.report_event,
+            ReportEventInput(
+                event_type="answer_filed",
+                reported_by_user_id=users["operator@example.com"],
+                occurred_on=datetime.now(ZoneInfo("America/New_York")).date(),
+            ),
+        )
+        result = await handle.result()
+        assert result.ending == "answered"
+        await replay_all(env["client"], handle.id)
+    rows = await fetch(env, "SELECT status FROM case_deadlines WHERE case_id = $1", target)
+    assert [r["status"] for r in rows] == ["cancelled"]
 
 
 # ---------------------------------------------------------------- the 22 client test cases

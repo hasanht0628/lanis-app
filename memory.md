@@ -303,12 +303,36 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   outcome → transition (opening holds as needed) → `finish_step`.
   * approval: `request_approval` (rule gives approval_type + approver_roles), durable wait for
     `submit_decision`; a routing hold withdraws it.
-  * wait: `open_deadline` (rule: days after the latest `from_event`) → timer → `complete_deadline`.
+  * wait: `open_deadline` (rule counted by `app/lifecycle/calendar.py` from the latest
+    `from_event`) → timer → `complete_deadline`; an interrupt cancels the deadline
+    (`workflow.patched("cancel-deadline-on-interrupt")`).
+  * await (`deadline_rule` + `events`): `open_await` (deadline + the first verified awaited event
+    since the counting start, before due) → timer OR an awaited event reported meanwhile
+    (`self._reported`, sequence numbers) OR an interrupt → `close_deadline` (cancelled / completed).
+    Outcomes: the event's name or `elapsed`. One await at a time per case (D34).
   * agent: `prepare_agent` → durable agent run → `record_agent_result` (outcome by code).
   * document_approval: `request_document_approval` (class from rules: approved_once ->
     not_required; else an `approvals` row pinned to the PDF sha256, document -> review), then
     the same durable wait (`_await_decision`).
   * check / integration / document / action: one activity each.
+* **Events** (`app/services/events.py`, decisions D33-D38): `hold` optional; `reported_by` roles
+  (default for stored definitions: operator/reviewer/attorney/firm_admin), `needs_verification`,
+  `dated` (occurred_on → `case_events.occurred_at`). `report_event` first records the event as a
+  case event named after it (`workflow.patched("record-reported-events")`), then opens its hold if
+  any. D40: an unverified report can make a case safer, never move it forward - it still opens
+  its hold (and the hold may route the case), but resolves no await. A dated event that
+  happened before an elapsed await deadline but is reported after it → `event.reported_late` +
+  escalation.
+* **Deadline math** (`app/lifecycle/calendar.py`, pure): `due_date(start, rule, timezone,
+  calendar)` with the counting choices as rule data; calendars are rules `calendar.*` in
+  `rules/calendars.yaml` (federal only; no Ohio court calendar yet, O16). `case_deadlines` rows
+  record rule + calendar versions, inputs and explanation (`make case-status` prints them). The
+  case data builder's Reg F end date uses the same function.
+* **Rule sync guard:** `sync_rules(..., retire_missing=)` is explicit. Only the complete set
+  (`make load-rules`, every `rules/*.yaml`; test helpers via `read_rule_files`) passes True and
+  retires rules missing from all files; a subset sync retires nothing. A sync that would leave a
+  rule in force naming a calendar that is not in force (e.g. `rules/calendars.yaml` deleted) is
+  refused (`RuleSyncError`), nothing changed.
 * **Holds at any time:** `report_event` opens the event's hold; one with `on_open` interrupts the
   current step (approval withdrawn, timer stopped) and routes the case. `release_hold` checks the
   definition's release roles; blocked steps re-check (also every 24h).
@@ -342,7 +366,8 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * **Firm rules used by the lifecycle** (`lifecycle.*`): approval rules (intake_review,
   pre_demand, litigious_review, closing_review), `lifecycle.signoff.send_validation_notice`,
   `lifecycle.scrub.scra_max_age_pre_demand` (30 days), `lifecycle.suit.earliest_after_notice`
-  (45 days, calendar days, UTC). Timings are from the firm's 2023 map: need attorney confirmation.
+  (45 calendar days, case time zone, from the start of day 45 - D31). Timings are from the firm's
+  2023 map: need attorney confirmation.
   Document rules (owner decisions 2026-11-25, need attorney confirmation):
   `documents.jurisdiction_timezone` (OH only), `lifecycle.validation.itemization` (charge-off
   date, client-reported figures, fail if not reported, must reconcile),

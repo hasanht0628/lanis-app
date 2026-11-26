@@ -11,7 +11,7 @@ import sys
 
 from app.core.config import PROJECT_ROOT, get_settings
 from app.db.session import Database
-from app.rules.repository import read_rule_file, sync_rules
+from app.rules.repository import RuleSyncError, read_rule_files, sync_rules
 
 RULES_DIR = PROJECT_ROOT / "rules"
 
@@ -21,13 +21,18 @@ async def main() -> int:
     try:
         files = sorted(RULES_DIR.glob("*.yaml"))
         # All files are synced together: a rule missing from EVERY file is retired.
-        specs = [spec for path in files for spec in read_rule_file(path)]
-        keys = [spec["rule_key"] for spec in specs]
-        if len(keys) != len(set(keys)):
-            raise SystemExit("The same rule_key appears in more than one rules file")
+        try:
+            specs = read_rule_files(RULES_DIR)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
         sources = ", ".join(path.relative_to(PROJECT_ROOT).as_posix() for path in files)
         async with db.session() as session:
-            report = await sync_rules(session, specs, source=sources)
+            # The complete set (every rules file): a rule missing from all of them is retired.
+            # A rule naming a calendar that would not be in force refuses the whole sync.
+            try:
+                report = await sync_rules(session, specs, source=sources, retire_missing=True)
+            except RuleSyncError as exc:
+                raise SystemExit(f"{exc}\nNothing was loaded.") from None
             await session.commit()
         print(
             f"{sources}: {len(report.created)} new version(s), "

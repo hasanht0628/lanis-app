@@ -169,9 +169,13 @@ rules:
     capability: file_lawsuit
     enforcement_type: deadline_check
     parameters:
-      days: 45
       from_event: validation_notice.mailed
       deadline_type: suit_earliest_date
+      count:
+        - {days: 45, unit: calendar_days}
+      start_day: excluded # the mailing day is day 0
+      roll_forward: none # an earliest date, not a deadline
+      takes_effect: start_of_day # suit is allowed from the start of day 45, case time zone (D31)
       source: Collections lifecycle map (2023), stage 06
       needs_attorney_confirmation: true
 
@@ -207,14 +211,14 @@ rules:
     capability: send_validation_notice
     enforcement_type: deadline_check
     parameters:
-      assumed_receipt_business_days: 5
-      period_days: 30
-      extra_days: 0
-      roll_forward: false
+      count:
+        - {days: 5, unit: business_days} # assumed receipt
+        - {days: 30, unit: calendar_days} # the validation period
+      start_day: excluded
+      roll_forward: none
+      takes_effect: end_of_day
+      calendar: calendar.us_federal_holidays
       source: Owner decision 2026-11-25 (docs/case_data_decisions.md D3, D4); 12 CFR 1006.34(b)(5)
-      legal_public_holidays:
-        "2026": ["2026-01-01", "2026-01-19", "2026-02-16", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07", "2026-10-12", "2026-11-11", "2026-11-26", "2026-12-25"]
-        "2027": ["2027-01-01", "2027-01-18", "2027-02-15", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-10-11", "2027-11-11", "2027-11-25", "2027-12-24"]
       needs_attorney_confirmation: true
 
   # ------------------------------------------------------------ document approvals (piece 6)

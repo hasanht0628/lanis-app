@@ -11,7 +11,8 @@ from app.core.config import PROJECT_ROOT
 from app.intake.ygc import Layout
 from app.rules.repository import Rule, RuleSet, enforcement_type_of, read_rule_file
 
-RULES_FILE = PROJECT_ROOT / "rules" / "baseline_rules.yaml"
+RULES_DIR = PROJECT_ROOT / "rules"
+RULES_FILE = RULES_DIR / "baseline_rules.yaml"
 
 
 @cache

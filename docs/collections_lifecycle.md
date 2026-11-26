@@ -254,7 +254,7 @@ recording the approving attorney) → 03. Rejected → closing review.
 #### 05 Pre-suit collection (wait only)
 | Step | Kind | What happens | Outcomes → where |
 |---|---|---|---|
-| `wait_suit_eligibility` | wait | `case_deadlines` row: rule `lifecycle.suit.earliest_after_notice` = 45 days after `validation_notice.mailed`; durable timer | elapsed → **end: ready_for_suit_review** (case stays active) |
+| `wait_suit_eligibility` | wait | `case_deadlines` row: rule `lifecycle.suit.earliest_after_notice` = 45 calendar days after `validation_notice.mailed` (mailing day excluded, no roll-forward), counted by the shared deadline math in the case's time zone; takes effect at the start of day 45 (D31). The row records rule + calendar versions and the explanation (`make case-status`). Durable timer; cancelled if a hold interrupts it | elapsed → **end: ready_for_suit_review** (case stays active) |
 
 #### Closing review
 | Step | Kind | What happens | Outcomes → where |
@@ -263,11 +263,32 @@ recording the approving attorney) → 03. Rejected → closing review.
 
 ---
 
-## 4. Holds: things that can happen at any time
+## 4. Holds and events: things that can happen at any time
 
 A hold can open **at intake** (an intake rule names it), **from a step** (a scrub match) or **from
 a reported event** (`make case-event`; later the mail-sorting agent). There is one set of hold
 types, defined in the workflow YAML.
+
+**Events** (YAML `events:`) are what people (and later agents / vendor feeds) report. Each says
+who may report it (`reported_by` roles), whether it must be verified first
+(`needs_verification`) and whether the report must give the real date it happened (`dated`,
+`occurred_on`). An event can **open a hold** (`hold`), **end an `await` step**, or both. Every
+report is a case event named after it (`occurred_at` = when it happened, `recorded_at` = when it
+was reported). A person's report is verified; an agent / vendor report of an event that needs
+verification is recorded unverified and ends nothing until piece 5 verifies it - but it still
+opens its hold: an unverified report can make a case safer, never move it forward (D40).
+
+**`await` steps** (none in the real playbook yet; litigation, piece 8, will use them) wait for the
+first of their `events` or their `deadline_rule`, whichever comes first: an event that already
+happened since the deadline's counting start counts at once; a routing hold interrupts; the
+deadline is always closed (cancelled or completed). A dated event reported after its deadline ran
+out, but dated before it, escalates (D33). Plan and answers: [events_and_deadlines.md](events_and_deadlines.md).
+
+**Deadline math** (`app/lifecycle/calendar.py`, one function for every count, including the Reg F
+validation end date): counting choices are rule data (`count`, `start_day`, `roll_forward`,
+`mail_service_extra_days`, `takes_effect`, `calendar`); holiday calendars are versioned rules
+in [rules/calendars.yaml](../rules/calendars.yaml) (federal legal public holidays only - court
+days need an Ohio court calendar, open item O16).
 
 ```mermaid
 sequenceDiagram
@@ -400,6 +421,7 @@ make doc-approvals                             # documents waiting for approval 
 make doc-show document=<id> by=attorney@example.com   # write the PDF to .data/review/ to read it
 make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
 make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."
+make case-event case=<case> event=<dated event> by=<email> occurred_on=2026-11-20   # dated events
 make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
 make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
 ```
@@ -428,6 +450,8 @@ Seed users: `attorney@example.com` (attorney + reviewer), `reviewer@example.com`
   sample file lacks them, so NPF notices are refused today); consumers outside Ohio (the
   template package is Ohio only). Open decisions: [case_data_decisions.md](case_data_decisions.md).
 * Stage 05 collection activity and stages 06-11; probate/estate handling; sending to counsel.
-* Moving running cases to a new definition version; court/business-day calendars (deadlines are
-  calendar days, UTC); the mail-sorting agent that will report events automatically.
+* Moving running cases to a new definition version; an Ohio court calendar (court-day counting
+  refuses to run until one exists, O16); background deadlines that run alongside the main path
+  (piece 8); verification of reported events (piece 5); the mail-sorting agent that will report
+  events automatically.
 * Timings from the 2023 map (SCRA 30 days, 45 days to suit) need attorney confirmation.

@@ -9,7 +9,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-import yaml
 
 from app.documents.case_data import (
     ITEMIZATION_RULE,
@@ -21,7 +20,6 @@ from app.documents.case_data import (
     Missing,
     RuleFacts,
     Transaction,
-    add_business_days,
     build_from_facts,
     city_state_zip,
     coverage,
@@ -34,11 +32,13 @@ from app.documents.fields import template_fields
 from app.documents.library import read_library
 from app.documents.render import render_html, schema_errors
 from app.documents.validation import template_set
-from tests.support.intake_fixtures import RULES_FILE
+from app.rules.repository import read_rule_files
+from tests.support.intake_fixtures import RULES_DIR
 
 LIBRARY = read_library()
 L01 = template_fields(LIBRARY.templates["L01"])
-RULES = {r["rule_key"]: r for r in yaml.safe_load(RULES_FILE.read_text())["rules"]}
+RULES = {r["rule_key"]: r for r in read_rule_files(RULES_DIR)}
+CALENDAR = "calendar.us_federal_holidays"
 AS_OF = datetime(2026, 11, 25, 15, 0, tzinfo=UTC)  # 10:00 in Ohio
 CONSUMER = "O'BRIEN McDONALD-SMITH"  # printed exactly as stored
 
@@ -78,7 +78,7 @@ def facts(**changes: Any) -> CaseFacts:
         has_lawsuit=False,
         scra_result="clear",
         scra_completed_at=datetime(2026, 11, 20, 4, 30, tzinfo=UTC),
-        rules={k: rule(k) for k in (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE)},
+        rules={k: rule(k) for k in (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE, CALENDAR)},
         as_of=AS_OF,
     )
     return dataclasses.replace(base, **changes)
@@ -136,12 +136,6 @@ def test_dates_names_and_addresses() -> None:
         name_text("   ")
 
 
-def test_business_days_skip_weekends_and_holidays() -> None:
-    thanksgiving = {date(2026, 11, 26)}
-    assert add_business_days(date(2026, 11, 25), 5, thanksgiving) == date(2026, 12, 3)
-    assert add_business_days(date(2026, 11, 25), 5, set()) == date(2026, 12, 2)
-
-
 # ---------------------------------------------------------------- L01 from facts
 
 
@@ -166,6 +160,7 @@ def test_l01_is_built_validates_and_renders() -> None:
     assert set(data) == {f.split(".")[0] for f in L01}  # only the sections L01 reads
     assert "defendants" not in data and "served_document" not in data
     assert rules_used == [
+        "calendar.us_federal_holidays@v1",
         "documents.jurisdiction_timezone@v1",
         "lifecycle.validation.itemization@v1",
         "lifecycle.validation.period_end@v1",
@@ -257,7 +252,7 @@ def test_missing_rule_fails() -> None:
 
 def test_end_date_needs_the_holiday_list_for_every_year_it_touches() -> None:
     late = facts(as_of=datetime(2027, 12, 28, 15, 0, tzinfo=UTC))  # window runs into 2028
-    assert any("holiday list for 2028" in p for p in problems(late))
+    assert any("has no closed dates for 2028" in p for p in problems(late))
 
 
 def test_other_states_are_refused() -> None:

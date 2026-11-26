@@ -307,15 +307,17 @@ holds:
     release_roles: [attorney, reviewer]
 
 # Events reported from outside the workflow (by a person now; by the mail-sorting agent later).
+# Reported events (make case-event). Each may open a hold and/or resolve an await step; who
+# may report it and whether it must be verified first are part of the event (D35, D36).
 events:
-  dispute_received: {title: Dispute or validation request received, hold: dispute}
-  cease_and_desist_received: {title: Cease and desist received, hold: cease_and_desist}
-  bankruptcy_notice: {title: Bankruptcy notice received, hold: bankruptcy}
-  death_notice: {title: Notice of death received, hold: deceased}
-  active_duty_notice: {title: Active-duty notice received, hold: active_duty}
-  hardship_reported: {title: Hardship reported, hold: hardship}
-  attorney_representation: {title: Consumer represented by an attorney, hold: represented_by_attorney}
-  client_recall: {title: Client recalled the account, hold: client_recall}
-  complaint_received: {title: Complaint or threat to sue, hold: complaint}
-  fraud_reported: {title: Fraud or identity theft reported, hold: fraud_identity_theft}
-  motion_to_vacate_filed: {title: Motion to vacate filed, hold: motion_to_vacate}
+  dispute_received: {title: Dispute or validation request received, hold: dispute, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  cease_and_desist_received: {title: Cease and desist received, hold: cease_and_desist, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  bankruptcy_notice: {title: Bankruptcy notice received, hold: bankruptcy, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  death_notice: {title: Notice of death received, hold: deceased, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  active_duty_notice: {title: Active-duty notice received, hold: active_duty, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  hardship_reported: {title: Hardship reported, hold: hardship, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  attorney_representation: {title: Consumer represented by an attorney, hold: represented_by_attorney, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  client_recall: {title: Client recalled the account, hold: client_recall, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  complaint_received: {title: Complaint or threat to sue, hold: complaint, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  fraud_reported: {title: Fraud or identity theft reported, hold: fraud_identity_theft, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  motion_to_vacate_filed: {title: Motion to vacate filed, hold: motion_to_vacate, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}

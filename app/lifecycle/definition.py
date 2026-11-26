@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.lifecycle.catalog import (
     CASE_END_STATUSES,
     DOCUMENT_RELEASE_OPERATIONS,
+    ELAPSED,
     STEP_KINDS,
     SYSTEM_FAILURE,
     outcomes_for,
@@ -57,6 +58,7 @@ class Step(_Spec):
         "document_approval",
         "action",
         "wait",
+        "await",
     ]
     title: str
     capabilities: list[str] = Field(default_factory=list)
@@ -72,6 +74,8 @@ class Step(_Spec):
     )
     action: str | None = None
     wait_rule: str | None = None  # policy_rules key: how long to wait, from which event
+    deadline_rule: str | None = None  # await: how long, counted from which event, how
+    events: list[str] | None = None  # await: the events that end the wait (first one wins)
     params: dict[str, Any] = Field(default_factory=dict)
     outcomes: dict[str, str]
     max_visits: int = Field(default=3, ge=1)  # loop guard: more visits -> escalate
@@ -88,6 +92,7 @@ class Step(_Spec):
             "document_approval": self.document_step,
             "action": self.action,
             "wait": self.wait_rule,
+            "await": self.deadline_rule,
         }[self.kind]
 
 
@@ -110,9 +115,18 @@ class Ending(_Spec):
     closure_reason: str | None = None
 
 
+# Who may report an event when a stored definition does not say (decision D36).
+DEFAULT_REPORTER_ROLES = ("operator", "reviewer", "attorney", "firm_admin")
+
+
 class ExternalEvent(_Spec):
+    """Something reported about a case. It can open a hold, resolve an await step, or both."""
+
     title: str
-    hold: str
+    hold: str | None = None
+    reported_by: list[str] = Field(default_factory=lambda: list(DEFAULT_REPORTER_ROLES))
+    needs_verification: bool = False  # agent / vendor reports resolve nothing until verified
+    dated: bool = False  # the report must give occurred_on (required to resolve an await)
 
 
 class WorkflowSpec(_Spec):
@@ -253,8 +267,13 @@ def validate_definition(
             problems.append(f"ending {name}: a closing ending needs closure_reason")
 
     for name, event in spec.events.items():
-        if event.hold not in spec.holds:
+        if event.hold is not None and event.hold not in spec.holds:
             problems.append(f"event {name}: unknown hold {event.hold!r}")
+        if not event.reported_by:
+            problems.append(f"event {name}: no role may report it (reported_by is empty)")
+        for role in event.reported_by:
+            if role not in VALID_ROLES:
+                problems.append(f"event {name}: unknown role {role!r} in reported_by")
 
     for name, hold in spec.holds.items():
         if hold.on_open is not None:
@@ -288,6 +307,7 @@ _KIND_FIELD = {
     "document_approval": ("document_step",),
     "action": ("action",),
     "wait": ("wait_rule",),
+    "await": ("deadline_rule", "events"),
 }
 _ALL_KIND_FIELDS = {f for fields in _KIND_FIELD.values() for f in fields}
 
@@ -308,10 +328,24 @@ def _validate_step(
     if problems:
         return problems
 
-    possible = outcomes_for(step.kind, step.ref)
+    if step.kind == "await":
+        events = step.events or []
+        if not events:
+            return [f"{where}: an await step needs at least one event"]
+        for name in events:
+            if name not in spec.events:
+                problems.append(f"{where}: unknown event {name!r}")
+            elif not spec.events[name].dated:
+                problems.append(f"{where}: event {name!r} must be dated to resolve an await")
+        if ELAPSED in events or len(set(events)) != len(events):
+            problems.append(f"{where}: events must be distinct and not named {ELAPSED!r}")
+        possible: tuple[str, ...] | None = (*events, ELAPSED)
+    else:
+        possible = outcomes_for(step.kind, step.ref)
     if possible is None:
         return [f"{where}: unknown {step.kind} {step.ref!r}"]
-    if step.kind in ("approval", "wait") and rule_keys is not None and step.ref not in rule_keys:
+    timed = step.kind in ("approval", "wait", "await")
+    if timed and rule_keys is not None and step.ref not in rule_keys:
         problems.append(f"{where}: rule {step.ref!r} is not in force")
     if step.kind == "agent" and not step.params.get("checklist"):
         problems.append(f"{where}: an agent step needs params.checklist")
@@ -372,6 +406,8 @@ def _unreachable(spec: WorkflowSpec) -> list[str]:
     queue: deque[tuple[str, str]] = deque([start])
     # Holds opened by outside events can route anywhere their on_open says, from any stage.
     for event in spec.events.values():
+        if event.hold is None:  # an event without a hold routes nothing
+            continue
         on_open = spec.holds[event.hold].on_open
         if on_open is not None:
             target = parse_transition(on_open, spec, spec.stages[0].key, None)

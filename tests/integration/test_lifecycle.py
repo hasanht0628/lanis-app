@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import asyncpg
 import pytest
@@ -37,7 +39,7 @@ from app.lifecycle.repository import (
 )
 from app.orchestration.registry import WORKFLOWS, bound_activities
 from app.orchestration.worker import build_worker
-from app.rules.repository import read_rule_file, sync_rules
+from app.rules.repository import read_rule_files, sync_rules
 from app.services.approvals import submit_decision
 from app.storage import object_store
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow
@@ -50,7 +52,7 @@ from app.workflows.contracts.lifecycle import (
 )
 from tests.support.fake_checklist import fake_checklist_model
 from tests.support.firm_config import load_firm_config
-from tests.support.intake_fixtures import RULES_FILE
+from tests.support.intake_fixtures import RULES_DIR
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -279,6 +281,7 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
     assert payload["approval_id"] == str(approval["id"])  # linked to the pre-demand sign-off
     assert payload["sha256"] == document["sha256"] and payload["letter_date"]
     assert payload["rules"] == [
+        "calendar.us_federal_holidays@v1",
         "documents.jurisdiction_timezone@v1",
         "lifecycle.validation.itemization@v1",
         "lifecycle.validation.period_end@v1",
@@ -301,7 +304,17 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
         )
     )[0]["occurred_at"]
     assert deadline["deadline_type"] == "suit_earliest_date" and deadline["status"] == "completed"
-    assert (deadline["due_at"] - mailed).days == 45
+    # Same due date as before the shared deadline math (D31): the Ohio date of mailing + 45 days,
+    # taking effect at the start of that day in the case's time zone.
+    ohio = ZoneInfo("America/New_York")
+    assert deadline["jurisdiction_timezone"] == "America/New_York"
+    assert (
+        deadline["due_at"].astimezone(ohio).date()
+        == (mailed + timedelta(days=45)).astimezone(ohio).date()
+    )
+    assert deadline["due_at"].astimezone(ohio).time() == datetime.min.time()
+    explanation = json.loads(deadline["calculation_inputs"])["explanation"]
+    assert any("count 45 calendar days" in line for line in explanation)
     assert deadline["approved_rule_ref"] == "lifecycle.suit.earliest_after_notice@v1"
 
     plan = (await fetch(env, "SELECT * FROM agent_plans WHERE case_id = $1", target))[0]
@@ -400,12 +413,12 @@ async def test_a_represented_consumer_gets_no_notice_until_counsel_is_stored(
 async def l01_needs_attorney_review(env: dict[str, Any]) -> None:
     """The test-only switch: a changed rule version makes L01 attorney_review (production
     rules: approved_once). Exactly what an edited rules file + `make load-rules` would do."""
-    specs = read_rule_file(RULES_FILE)
+    specs = read_rule_files(RULES_DIR)  # all files: a rule missing from the sync is retired
     for spec in specs:
         if spec["rule_key"] == "documents.approval.classes":
             spec["parameters"]["by_template"]["L01"] = "attorney_review"
     async with env["db"].session() as session:
-        await sync_rules(session, specs, source="test switch")
+        await sync_rules(session, specs, source="test switch", retire_missing=True)
         await session.commit()
 
 
