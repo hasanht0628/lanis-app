@@ -164,24 +164,6 @@ rules:
       source: Collections lifecycle map (2023), stage 03
       needs_attorney_confirmation: true
 
-  # Validation-notice dates. The 30 days and the 5 business days (no Saturdays, Sundays or federal
-  # holidays) are Regulation F; the print lead time is FIRM POLICY (time between generating the
-  # notice and the vendor mailing it). A later end date only gives the consumer more time.
-  - rule_key: lifecycle.notice.validation_period
-    description: How the validation period end date printed on the notice is calculated.
-    capability: send_validation_notice
-    enforcement_type: deadline_check
-    parameters:
-      print_lead_business_days: 2
-      assumed_receipt_business_days: 5
-      days_after_receipt: 30
-      source: >-
-        12 CFR 1006.34(b)(5) - the validation period ends 30 days after the consumer receives or is
-        assumed to receive the notice; receipt may be assumed at least 5 days (excluding federal
-        legal public holidays, Saturdays and Sundays) after the notice is provided. The 2-day print
-        lead time is firm policy.
-      needs_attorney_confirmation: true
-
   - rule_key: lifecycle.suit.earliest_after_notice
     description: Suit may not be filed until this many days after the validation notice was mailed.
     capability: file_lawsuit

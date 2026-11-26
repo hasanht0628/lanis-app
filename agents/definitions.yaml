@@ -38,8 +38,6 @@ agents:
       - returned_mail: on = date the mail was returned.
       - new_address: text = an address newly reported in the notes (for example found by skip trace); a note that only confirms the existing address is not a new address.
       - media: status = "on_file" or "not_received"; if both appear, report each with its own note.
-      - original_creditor: text = the original creditor's name as written, account_ending = the last digits of the account number with the original creditor as written (digits only; null if not stated).
-      - sale: on = the date the account was purchased by / sold to the current creditor (for example "PURCHASED 03/15/2024").
     - You do not decide consequences (time-barred, stay, eligibility, holds). Firm rules applied in code decide those from the facts you report.
 - stable_name: pre_demand_checklist
   role_description: Pre-fills the attorney pre-demand checklist (stage 03) from the case records, with

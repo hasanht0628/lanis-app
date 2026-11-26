@@ -92,17 +92,6 @@ class MediaFact(Cited):
     status: Literal["on_file", "not_received"]
 
 
-class OriginalCreditorFact(Cited):
-    name: str = Field(description="The original creditor as written.")
-    account_ending: str | None = Field(
-        description="Last digits of the account number with the original creditor, as written."
-    )
-
-
-class SaleFact(Cited):
-    sold_on: date = Field(description="Date the account was sold to / acquired by the client.")
-
-
 class NotesFacts(BaseModel):
     first_delinquency_date: DateFact | None
     charge_off: ChargeOffFact | None
@@ -127,8 +116,6 @@ class NotesFacts(BaseModel):
         description="New/different addresses reported in the notes (e.g. from a skip trace)."
     )
     media: MediaFact | None
-    original_creditor: OriginalCreditorFact | None = None
-    sale: SaleFact | None = None
 
     def cited_lines(self) -> set[int]:
         lines: set[int] = set()
@@ -163,8 +150,6 @@ FactKind = Literal[
     "returned_mail",
     "new_address",
     "media",
-    "original_creditor",
-    "sale",
 ]
 
 
@@ -180,12 +165,7 @@ class ExtractedFact(BaseModel):
     )
     text: str | None = Field(
         description="bankruptcy: chapter; deceased: date of death as written; "
-        "represented_by_counsel: attorney; new_address: the address; placement: venue county; "
-        "original_creditor: the creditor's name."
-    )
-    account_ending: str | None = Field(
-        default=None,
-        description="original_creditor only: the original account's last digits as written.",
+        "represented_by_counsel: attorney; new_address: the address; placement: venue county."
     )
 
 
@@ -305,22 +285,10 @@ def to_notes_facts(output: ExtractionOutput) -> NotesFacts:
             )
         elif k == "media":
             values["media"] = MediaFact(**cite, status=_choice(fact, ("on_file", "not_received")))  # type: ignore[arg-type]
-        elif k == "original_creditor":
-            if not fact.text:
-                raise FactError("original_creditor needs the creditor's name in 'text'")
-            ending = (fact.account_ending or "").strip() or None
-            if ending is not None and not ending.isdigit():
-                raise FactError("original_creditor: 'account_ending' must be digits")
-            values["original_creditor"] = OriginalCreditorFact(
-                **cite, name=fact.text.strip(), account_ending=ending
-            )
-        elif k == "sale":
-            values["sale"] = SaleFact(**cite, sold_on=_date(fact, fact.on, "on", True))
 
     single = {
         "first_delinquency_date", "charge_off", "last_payment", "post_charge_off_interest",
         "current_balance", "client_sol_calculation", "placement", "bankruptcy", "deceased",
         "active_military_duty", "cease_communication", "represented_by_counsel", "media",
-        "original_creditor", "sale",
     }  # fmt: skip
     return NotesFacts(**{name: values.get(name) for name in single}, **lists)  # type: ignore[arg-type]

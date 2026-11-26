@@ -30,23 +30,15 @@ _COMPILED: OrderedDict[str, Template] = OrderedDict()  # content sha -> compiled
 _COMPILED_MAX = 256
 
 
-class DocumentError(PermanentBusinessError):
-    """Base: `public_detail` is safe to store on tasks / in workflow history (no case data)."""
-
-    def __init__(self, message: str, public_detail: str | None = None) -> None:
-        super().__init__(message)
-        self.public_detail = public_detail or message
-
-
-class DocumentDataError(DocumentError):
+class DocumentDataError(PermanentBusinessError):
     """The case data cannot fill this template (schema mismatch or a value the template needs)."""
 
 
-class TemplateNotApplicableError(DocumentError):
+class TemplateNotApplicableError(PermanentBusinessError):
     """This client may not use this template (manifest `clients`)."""
 
 
-class TemplateNotReadyError(DocumentError):
+class TemplateNotReadyError(PermanentBusinessError):
     """The filled document still contains wording that has to be supplied first."""
 
     def __init__(self, message: str, wording: str) -> None:
@@ -78,17 +70,11 @@ def check_applicable(template: Part, client_settings: str) -> None:
         )
 
 
-def schema_errors(
-    schema: Part, data: dict[str, Any], limit: int = 10, *, paths_only: bool = False
-) -> list[str]:
-    """Where the data breaks the schema. The full messages quote values (possibly case data);
-    `paths_only` gives just the field paths, safe to store."""
+def schema_errors(schema: Part, data: dict[str, Any], limit: int = 10) -> list[str]:
     validator = Draft202012Validator(schema.schema())
     found = sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
-    paths = [".".join(str(p) for p in e.absolute_path) or "(root)" for e in found[:limit]]
-    if paths_only:
-        return paths
-    return [f"{path}: {e.message}" for path, e in zip(paths, found[:limit], strict=True)]
+    return [f"{'.'.join(str(p) for p in e.absolute_path) or '(root)'}: {e.message}"
+            for e in found[:limit]]  # fmt: skip
 
 
 def render_html(
@@ -100,9 +86,7 @@ def render_html(
     problems = schema_errors(parts.schema, data)
     if problems:
         raise DocumentDataError(
-            f"{template.key}: case data does not match the schema:\n  - " + "\n  - ".join(problems),
-            f"{template.key}: case data does not match the schema at "
-            + ", ".join(schema_errors(parts.schema, data, paths_only=True)),
+            f"{template.key}: case data does not match the schema:\n  - " + "\n  - ".join(problems)
         )
     context = {
         **data,

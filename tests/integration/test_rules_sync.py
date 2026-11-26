@@ -42,9 +42,9 @@ async def test_edit_creates_a_new_version_and_retires_the_old(
     specs = read_rule_file(RULES_FILE)
 
     first = await sync(db, specs)
-    assert len(first.created) == 19  # type: ignore[attr-defined]
+    assert len(first.created) == 18  # type: ignore[attr-defined]
     again = await sync(db, specs)
-    assert again.created == [] and len(again.unchanged) == 19  # type: ignore[attr-defined]
+    assert again.created == [] and len(again.unchanged) == 18  # type: ignore[attr-defined]
 
     edited = copy.deepcopy(specs)
     minimum = next(s for s in edited if s["rule_key"] == "intake.suit_minimum")

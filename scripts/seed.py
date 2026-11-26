@@ -2,8 +2,6 @@
 
 Everything here is fictional: example.com emails, 555-01xx phone numbers, invented names.
 Also syncs agent definitions from agents/definitions.yaml (configuration, not synthetic data).
-Each case gets a synthetic `intake.decision` event with notes facts, as real intake records them
-(the validation-notice builder reads the charge-off, original creditor... from it).
 Deliberately NOT seeded (schema_decisions_v1_2.md #24):
   * SSNs              - the encryption design is not decided; encrypted_ssn stays NULL
   * policy_rules      - compliance rules must come from attorney-approved SOPs, never invented
@@ -18,12 +16,12 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from app.agents.definitions import read_agent_file, sync_agent_definitions
 from app.core.config import get_settings
-from app.db.models import Account, Case, CaseEvent, Client, Consumer, User, UserRole
+from app.db.models import Account, Case, Client, Consumer, User, UserRole
 from app.db.session import Database
 from app.services.user_roles import validate_roles
 
@@ -169,7 +167,6 @@ def build_rows() -> list[list[object]]:
     consumers: list[object] = []
     accounts: list[object] = []
     cases: list[object] = []
-    events: list[object] = []
     for email, name, roles in USERS:
         parents.append(
             User(
@@ -219,11 +216,6 @@ def build_rows() -> list[list[object]]:
                 data_quality_status="pending",
             )
         )
-        events.append(
-            _intake_decision(
-                seed_id(f"case:{key}"), n, client_id, date(2025, (n % 12) + 1, 15), balance
-            )
-        )
         closed = status == "closed"
         cases.append(
             Case(
@@ -237,56 +229,7 @@ def build_rows() -> list[list[object]]:
                 summary={"synthetic": True},
             )
         )
-    return [parents, consumers, accounts, cases, events]
-
-
-# Synthetic original creditor for the debt-buyer client's accounts (fictional).
-SYNTHETIC_ORIGINAL_CREDITOR = "Harbor Point Bank (Synthetic)"
-
-
-def _intake_decision(
-    case_id: uuid.UUID, n: int, client_id: uuid.UUID, charged_off: date, balance: str
-) -> CaseEvent:
-    """The notes facts intake would have recorded (synthetic): charged off at the current balance,
-    no interest or payments since; the debt buyer bought it 60 days after charge-off."""
-    client = next(c for c in CLIENTS if c.id == client_id)
-    debt_buyer = client.client_type == "debt_buyer"
-    line = {"note_lines": [1]}
-    facts = {
-        "first_delinquency_date": None,
-        "charge_off": {**line, "charged_off_on": charged_off.isoformat(), "amount": balance},
-        "last_payment": None,
-        "payments_after_charge_off": [],
-        "post_charge_off_interest": {**line, "amount": "0.00"},
-        "current_balance": {**line, "amount": balance},
-        "client_sol_calculation": None,
-        "placement": None,
-        "bankruptcy": None,
-        "deceased": None,
-        "active_military_duty": None,
-        "cease_communication": None,
-        "disputes": [],
-        "represented_by_counsel": None,
-        "returned_mail": [],
-        "new_addresses": [],
-        "media": None,
-        "original_creditor": {
-            **line,
-            "name": SYNTHETIC_ORIGINAL_CREDITOR if debt_buyer else client.name,
-            "account_ending": f"{4000 + n}",
-        },
-        "sale": {**line, "sold_on": (charged_off + timedelta(days=60)).isoformat()}
-        if debt_buyer
-        else None,
-    }
-    return CaseEvent(
-        id=seed_id(f"intake-decision:{case_id}"),
-        case_id=case_id,
-        event_type="intake.decision",
-        event_schema_version=1,
-        actor_type="system",
-        payload={"outcome": "synthetic", "findings": [], "notes": [], "facts": facts},
-    )
+    return [parents, consumers, accounts, cases]
 
 
 async def seed() -> int:

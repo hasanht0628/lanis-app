@@ -48,7 +48,6 @@ def extract(notes: list[dict[str, Any]]) -> dict[str, Any]:
         "bankruptcy": None, "deceased": None, "active_military_duty": None,
         "cease_communication": None, "disputes": [], "represented_by_counsel": None,
         "returned_mail": [], "new_addresses": [], "media": None,
-        "original_creditor": None, "sale": None,
     }  # fmt: skip
     charge_off_on: date | None = None
     for n in notes:
@@ -94,10 +93,6 @@ def extract(notes: list[dict[str, Any]]) -> dict[str, Any]:
             f["returned_mail"].append({**cite, "value": when})
         if m := re.search(r"NEW ADDRESS FOUND (.+)$", text):
             f["new_addresses"].append({**cite, "address": m[1], "found_date": when})
-        if m := re.search(r"ORIGINAL CREDITOR: ([^;]+?)(?:; ORIG ACCT ENDING (\d+))?(?:;|$)", text):
-            f["original_creditor"] = {**cite, "name": m[1].strip(), "account_ending": m[2]}
-        if m := re.search(rf"PURCHASED {D}", text):
-            f["sale"] = {**cite, "sold_on": _d(m[1])}
         if "MEDIA ON FILE" in text:
             f["media"] = {**cite, "status": "on_file"}
         if "MEDIA NOT YET RECEIVED" in text:
@@ -120,7 +115,6 @@ KIND_FOR = {
     "represented_by_counsel": "represented_by_counsel", "media": "media",
     "payments_after_charge_off": "payment_after_charge_off", "disputes": "dispute",
     "returned_mail": "returned_mail", "new_addresses": "new_address",
-    "original_creditor": "original_creditor", "sale": "sale",
 }  # fmt: skip
 
 
@@ -135,7 +129,6 @@ def as_fact_list(facts: dict[str, Any]) -> dict[str, Any]:
                 "kind": KIND_FOR[name],
                 "note_lines": item["note_lines"],
                 "on": item.get("value") or item.get("paid_on") or item.get("charged_off_on")
-                or item.get("sold_on")
                 or item.get("start") or item.get("placed_on") or item.get("filed_date")
                 or item.get("as_of") or item.get("received_date") or item.get("found_date"),
                 "end_date": item.get("end"),
@@ -143,8 +136,7 @@ def as_fact_list(facts: dict[str, Any]) -> dict[str, Any]:
                 "state": item.get("state") or item.get("venue_state"),
                 "status": item.get("status"),
                 "text": item.get("chapter") or item.get("date_of_death") or item.get("attorney")
-                or item.get("address") or item.get("venue_county") or item.get("name"),
-                "account_ending": item.get("account_ending"),
+                or item.get("address") or item.get("venue_county"),
             })  # fmt: skip
     return {"facts": out}
 

@@ -72,14 +72,10 @@ ACTIONS: dict[str, Block] = {
     "release_hold": Block("Release the case's active hold(s) of params.hold_type.", ("released",)),
 }
 
-# Document templates the engine can generate: the template text lives in `document_templates`
-# (attorney-approved versions, newest used); the case data comes from a deterministic builder
-# (app/documents/case_data.py BUILDERS - same keys). `incomplete`: the case data is missing or does
-# not reconcile, or the client's wording is not supplied yet -> nothing is generated.
-TEMPLATES: dict[str, str] = {
-    "L01": "Validation notice (Regulation F model form B-1)",
+# Locked, versioned document templates (templates/<name>/v<version>.txt).
+TEMPLATES: dict[str, int] = {
+    "validation_notice": 1,
 }
-DOCUMENT_OUTCOMES: tuple[str, ...] = ("generated", "incomplete")
 
 STEP_KINDS: tuple[str, ...] = (
     "check",
@@ -107,7 +103,7 @@ def outcomes_for(kind: str, ref: str | tuple[str, str] | None) -> tuple[str, ...
     elif kind == "approval":
         return APPROVAL_OUTCOMES
     elif kind == "document":
-        return DOCUMENT_OUTCOMES if ref in TEMPLATES else None
+        return ("generated",) if ref in TEMPLATES else None
     elif kind == "wait":
         return ("elapsed",)
     else:
