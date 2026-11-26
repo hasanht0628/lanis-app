@@ -8,10 +8,8 @@ Timings come from firm rules (`lifecycle.*` in policy_rules), never from code.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import string
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -21,7 +19,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import PROJECT_ROOT, Settings
+from app.core.config import Settings
 from app.core.errors import ConfigurationError, NotFoundError, PermanentBusinessError
 from app.db.models import (
     Account,
@@ -40,9 +38,19 @@ from app.db.models import (
     IntegrationOperation,
 )
 from app.db.session import Database
+from app.documents.case_data import build_case_data, case_timezone, local_date
 from app.integrations import adapter_for
-from app.lifecycle.catalog import CHECKS, INTEGRATIONS, TEMPLATES
+from app.lifecycle.catalog import CHECKS, DOCUMENT_RELEASE_OPERATIONS, INTEGRATIONS, TEMPLATES
 from app.rules.repository import load_rule_set
+from app.services.document_approvals import (
+    APPROVED_ONCE,
+    approval_class,
+    covering_rule,
+    document_from_step,
+    mark_released,
+    require_releasable,
+)
+from app.services.documents import generate_case_document
 from app.services.lifecycle import _event
 from app.storage import object_store
 from app.workflows.contracts.lifecycle import DeadlineInfo, DeadlineInput, StepInput, StepResult
@@ -50,8 +58,6 @@ from app.workflows.contracts.lifecycle import DeadlineInfo, DeadlineInput, StepI
 log = structlog.get_logger(__name__)
 
 SCRUB_CHECK_TYPE = {"lexisnexis": "scrub.lexisnexis", "dmdc": "scrub.scra"}
-TEMPLATES_DIR = PROJECT_ROOT / "templates"
-FIRM_NAME = "[Firm name - set in the approved template]"
 
 
 async def _case_parts(session: AsyncSession, case_id: UUID) -> tuple[Case, Account, Consumer]:
@@ -207,8 +213,16 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
             ),
         }
         document: Document | None = None
-        if params.name == "mail_letter":
+        if params.name in DOCUMENT_RELEASE_OPERATIONS:
             document = await _document_from_step(session, params, params.params["document_step"])
+            # D28: whatever the playbook says, only the latest approved version, unchanged, with
+            # its approval pinned to this sha256 (or covered, for approved_once) leaves the firm.
+            await require_releasable(session, settings, document, params.plan_id)
+        if params.name == "mail_letter":
+            assert document is not None
+            stale = await _letter_date_passed(session, case.id, document, now=params.as_of)
+            if stale is not None:  # nothing mailed; the workflow regenerates the letter
+                return StepResult(outcome="letter_date_passed", detail=stale)
             request["document_id"] = str(document.id)
         adapter = adapter_for(params.provider, settings)
         vendor = await adapter.call(params.name, request, idempotency_key=idempotency_key)
@@ -242,6 +256,20 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
             await session.flush()
             refs["compliance_check_id"] = str(check.id)
             detail = f"{params.provider}: {vendor.outcome}"
+        elif params.name == "file_document":  # stub: no real e-filing adapter yet
+            assert document is not None
+            await mark_released(session, document)
+            session.add(
+                _event(
+                    case.id,
+                    "document.filed",
+                    {"document_id": str(document.id), "provider_job_id": vendor.external_id},
+                    actor_type="vendor",
+                    correlation=params.task_id,
+                )
+            )
+            refs["document_id"] = str(document.id)
+            detail = f"filed via {params.provider} ({vendor.external_id})"
         else:  # mail_letter
             assert document is not None
             refs |= await _record_mailing(session, params, case, document, operation, vendor)
@@ -320,7 +348,7 @@ async def _record_mailing(
             submitted_at=func.now(),
         )
     )
-    await session.execute(update(Document).where(Document.id == document.id).values(status="final"))
+    await mark_released(session, document)
     event_type = params.params.get("event_type") or "letter.mailed"
     session.add(
         _event(
@@ -341,16 +369,24 @@ async def _record_mailing(
 # ---------------------------------------------------------------- documents
 
 
-def _template(name: str) -> tuple[int, string.Template, str]:
-    version = TEMPLATES.get(name)
-    if version is None:
-        raise ConfigurationError(f"Unknown template {name!r}")
-    text = (TEMPLATES_DIR / name / f"v{version}.txt").read_text()
-    return version, string.Template(text), text
+# Template name in a workflow definition -> template key. `validation_notice` is the name older
+# definition versions (still pinned by running plans) use for the validation notice.
+LEGACY_TEMPLATE_NAMES = {"validation_notice": "L01"}
+# approved_once templates the builder can link to their covering approval today.
+PRE_DEMAND_APPROVAL_RULE = "lifecycle.approval.pre_demand"
 
 
 async def generate_document(db: Database, settings: Settings, params: StepInput) -> StepResult:
-    """Fill a locked, versioned template with the case's data and store it (encrypted)."""
+    """Build the case data (deterministic, from the database) and generate the document from
+    the firm's newest approved template: PDF, encrypted store, sha256, template versions.
+
+    Status from the template's approval class (rules `documents.approval.*`): approved_once ->
+    `approved`, linked to the covering case approval; any other class -> `draft` (a
+    document_approval step asks a person). A rebuild of this step's earlier, not-final document
+    becomes its next version and archives it (D17)."""
+    template_key = LEGACY_TEMPLATE_NAMES.get(params.name, params.name)
+    if template_key not in TEMPLATES:
+        raise ConfigurationError(f"Unknown template {params.name!r}")
     async with db.session() as session:
         existing = await session.scalar(
             select(Document).where(
@@ -358,62 +394,99 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
                 Document.created_by_actor_id == params.task_id,
             )
         )
-        if existing is not None:  # repeated activity
+        if existing is not None:  # repeated activity: same document, same refs
+            generated = await _generated_event(session, existing)
             return StepResult(
                 outcome="generated",
-                detail=f"{existing.document_type} v{existing.version}",
-                refs={"document_id": str(existing.id)},
+                detail=f"{existing.source_type}",
+                refs=_document_refs(existing.id, generated),
             )
-        case, account, consumer = await _case_parts(session, params.case_id)
-        version, template, raw = _template(params.name)
-        address = _address(consumer)
-        now = await session.scalar(select(func.now()))
-        text = template.substitute(
-            firm_name=FIRM_NAME,
-            notice_date=now.date().isoformat(),
-            consumer_name=consumer.legal_name,
-            address_line1=address.get("line1", ""),
-            address_city=address.get("city", ""),
-            address_state=address.get("state", ""),
-            address_zip=address.get("zip", ""),
-            case_number=case.case_number,
-            creditor_name=account.creditor_name or "",
-            currency=account.currency,
-            balance=f"{account.current_balance:.2f}" if account.current_balance else "0.00",
+        task = await session.get(AgentTask, params.task_id)
+        if task is None:
+            raise NotFoundError(f"Task {params.task_id} not found")
+        as_of = params.as_of or task.created_at  # D9: when the gate passed (older histories:
+        # the task's start); a retried activity gets the same value
+        rules = await load_rule_set(session)
+        approved = approval_class(rules, template_key) == APPROVED_ONCE
+        if approved and covering_rule(rules, template_key) != PRE_DEMAND_APPROVAL_RULE:
+            raise ConfigurationError(f"{template_key}: only pre-demand coverage is supported")
+        step = (task.input_refs or {}).get("step")
+        earlier = (
+            await document_from_step(session, params.plan_id, step, exclude_task=task.id)
+            if step
+            else None
         )
-        storage_key, sha256 = await object_store(settings).put_text("documents", text)
-        document = Document.new_root(
-            case_id=case.id,
-            document_type=params.name,
-            title=params.name.replace("_", " ").capitalize(),
-            source_type=f"template:{params.name}@v{version}",
-            storage_key=storage_key,
-            sha256=sha256,
-            mime_type="text/plain",
-            status="approved",
-            created_by_actor_type="system",
-            created_by_actor_id=params.task_id,
+    built = await build_case_data(
+        db, params.case_id, template_key, as_of=as_of, plan_id=params.plan_id
+    )
+    if approved and built.approval_id is None:
+        raise PermanentBusinessError(
+            f"{template_key}: no approved attorney pre-demand review in this plan"
         )
-        session.add(document)
-        await session.flush()
-        session.add(
-            _event(
-                case.id,
-                "document.generated",
-                {
-                    "document_id": str(document.id),
-                    "template": f"{params.name}@v{version}",
-                    "template_sha256": hashlib.sha256(raw.encode()).hexdigest(),
-                },
-                correlation=params.task_id,
-            )
-        )
-        await session.commit()
+    details: dict[str, Any] = {"rules": built.rules_used}
+    if built.letter_date is not None:
+        details["letter_date"] = built.letter_date.isoformat()
+    document = await generate_case_document(
+        db,
+        settings,
+        case_id=params.case_id,
+        template_key=template_key,
+        data=built.data,
+        parts=built.parts,
+        actor_type="system",
+        actor_id=params.task_id,
+        status="approved" if approved else "draft",
+        approval_id=built.approval_id if approved else None,
+        correlation=params.task_id,
+        event_details=details,
+        as_of=as_of,
+        supersedes=earlier.id if earlier is not None and earlier.status != "final" else None,
+    )
+    payload = {**details, **({"approval_id": str(built.approval_id)} if approved else {})}
+    if not document.created:  # an overlapping attempt made it first: report that one
+        async with db.session() as session:
+            first = await session.get(Document, document.document_id)
+            assert first is not None
+            payload = await _generated_event(session, first)
     return StepResult(
         outcome="generated",
-        detail=f"{params.name} from template v{version}",
-        refs={"document_id": str(document.id)},
+        detail=f"{document.template} ({', '.join(built.rules_used) or 'no rules'})",
+        refs=_document_refs(document.document_id, payload),
     )
+
+
+async def _generated_event(session: AsyncSession, document: Document) -> dict[str, Any]:
+    event = await session.scalar(
+        select(CaseEvent).where(
+            CaseEvent.case_id == document.case_id,
+            CaseEvent.event_type == "document.generated",
+            CaseEvent.payload["document_id"].astext == str(document.id),
+        )
+    )
+    return dict(event.payload) if event else {}
+
+
+def _document_refs(document_id: UUID, generated: dict[str, Any]) -> dict[str, str]:
+    refs = {"document_id": str(document_id)}
+    for key in ("letter_date", "approval_id"):
+        if generated.get(key):
+            refs[key] = str(generated[key])
+    return refs
+
+
+async def _letter_date_passed(
+    session: AsyncSession, case_id: UUID, document: Document, *, now: datetime | None = None
+) -> str | None:
+    """D4: a letter is mailed on its letter date. A reason if today (case time zone) is later.
+    `now`: the workflow's time (the same clock the letter date came from); else the database's."""
+    letter_date = (await _generated_event(session, document)).get("letter_date")
+    if not letter_date:
+        return None  # documents made before letter dates were recorded
+    zone = await case_timezone(session, case_id)
+    today = local_date(now or await session.scalar(select(func.now())), zone)
+    if today > date.fromisoformat(letter_date):
+        return f"letter dated {letter_date} not mailed by that date (today {today.isoformat()})"
+    return None
 
 
 # ---------------------------------------------------------------- actions

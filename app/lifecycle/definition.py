@@ -2,7 +2,8 @@
 
 A definition is a state machine:
 * stages, in order; each stage is a list of steps
-* a step has ONE kind (check / integration / agent / approval / document / action / wait), the
+* a step has ONE kind (check / integration / agent / approval / document / document_approval /
+  action / wait), the
   capabilities it uses (checked against active holds before it runs) and an `outcomes` map:
   outcome -> transition
 * transitions (strings, easy to edit):
@@ -32,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.lifecycle.catalog import (
     CASE_END_STATUSES,
+    DOCUMENT_RELEASE_OPERATIONS,
     STEP_KINDS,
     SYSTEM_FAILURE,
     outcomes_for,
@@ -46,7 +48,16 @@ class _Spec(BaseModel):
 
 class Step(_Spec):
     id: str
-    kind: Literal["check", "integration", "agent", "approval", "document", "action", "wait"]
+    kind: Literal[
+        "check",
+        "integration",
+        "agent",
+        "approval",
+        "document",
+        "document_approval",
+        "action",
+        "wait",
+    ]
     title: str
     capabilities: list[str] = Field(default_factory=list)
     # Exactly the field(s) of the step's kind:
@@ -56,6 +67,9 @@ class Step(_Spec):
     agent: str | None = None
     approval_rule: str | None = None  # policy_rules key: approver roles + approval type
     template: str | None = None
+    document_step: str | None = (
+        None  # document_approval: the document step whose output it approves
+    )
     action: str | None = None
     wait_rule: str | None = None  # policy_rules key: how long to wait, from which event
     params: dict[str, Any] = Field(default_factory=dict)
@@ -71,6 +85,7 @@ class Step(_Spec):
             "agent": self.agent,
             "approval": self.approval_rule,
             "document": self.template,
+            "document_approval": self.document_step,
             "action": self.action,
             "wait": self.wait_rule,
         }[self.kind]
@@ -257,6 +272,7 @@ def validate_definition(
             problems.append(f"stage {stage.key}: duplicate step id")
         for step in stage.steps:
             problems += _validate_step(spec, stage, step, rule_keys)
+        problems += _validate_document_flow(stage)
 
     if not problems:
         problems += _unreachable(spec)
@@ -269,6 +285,7 @@ _KIND_FIELD = {
     "agent": ("agent",),
     "approval": ("approval_rule",),
     "document": ("template",),
+    "document_approval": ("document_step",),
     "action": ("action",),
     "wait": ("wait_rule",),
 }
@@ -313,6 +330,39 @@ def _validate_step(
                 after_hold(spec, target)
         except (ValueError, KeyError) as exc:
             problems.append(f"{where}: outcome {outcome}: {exc}")
+    return problems
+
+
+def _validate_document_flow(stage: Stage) -> list[str]:
+    """A document leaves the firm only after its approval step (decision D28; the code checks
+    the approval again before every mail / file call)."""
+    problems: list[str] = []
+    position = {step.id: i for i, step in enumerate(stage.steps)}
+    kinds = {step.id: step.kind for step in stage.steps}
+    approvals = [
+        (i, step.document_step) for i, step in enumerate(stage.steps)
+        if step.kind == "document_approval"
+    ]  # fmt: skip
+    for i, step in enumerate(stage.steps):
+        where = f"{stage.key}/{step.id}"
+        if step.kind == "document_approval":
+            target = step.document_step or ""
+            if kinds.get(target) != "document" or position[target] >= i:
+                problems.append(
+                    f"{where}: document_step {target!r} must be an earlier document step "
+                    "in this stage"
+                )
+        if step.kind == "integration" and step.operation in DOCUMENT_RELEASE_OPERATIONS:
+            target = str(step.params.get("document_step") or "")
+            if kinds.get(target) != "document" or position[target] >= i:
+                problems.append(
+                    f"{where}: params.document_step {target!r} must be an earlier document step "
+                    "in this stage"
+                )
+            elif not any(position[target] < j < i and doc == target for j, doc in approvals):
+                problems.append(
+                    f"{where}: sends {target!r} without a document_approval step for it before"
+                )
     return problems
 
 

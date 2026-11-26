@@ -5,6 +5,10 @@ decision goes to Temporal as an UPDATE (`submit_decision`) on the case's lifecyc
 workflow validates it, persists it to PostgreSQL through an activity (`record_decision`: role
 check from the step's firm rule + the approvals trigger) and only then continues - so Temporal and
 the database never disagree. Phase 5 puts authenticated API endpoints in front of this.
+
+Document approvals (`target_type = 'document'`, app/services/document_approvals.py) pin the PDF's
+sha256: before a decision is recorded, the document and its stored file must still match the
+approval's hash, and the document's status follows the decision in the same transaction.
 """
 
 from __future__ import annotations
@@ -19,15 +23,21 @@ from sqlalchemy.exc import DBAPIError
 from temporalio.client import Client, WorkflowUpdateFailedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from app.core.config import Settings
 from app.core.errors import (
     ConflictError,
     NotFoundError,
     PermanentBusinessError,
     PermissionDeniedError,
 )
-from app.db.models import AgentPlan, AgentTask, Approval, Case, CaseEvent, User
+from app.db.models import AgentPlan, Approval, Case, CaseEvent, User
 from app.db.session import Database
 from app.rules.repository import load_rule_set
+from app.services.document_approvals import (
+    apply_document_decision,
+    approval_task,
+    check_document_decision,
+)
 from app.workflows.contracts.approvals import (
     APPROVAL_STATUS_FOR,
     Decision,
@@ -44,37 +54,52 @@ class PendingApproval(BaseModel):
     action: str | None
     summary: str | None
     requested_at: datetime
+    document_id: UUID | None = None  # document approvals: the exact PDF to look at
+    sha256: str | None = None
+    approval_type: str | None = None
 
 
-async def list_pending(db: Database) -> list[PendingApproval]:
+async def list_pending(db: Database, *, documents_only: bool = False) -> list[PendingApproval]:
     async with db.session() as session:
-        rows = await session.execute(
-            select(Approval, Case.case_number, AgentTask.result_refs)
+        query = (
+            select(Approval, Case.case_number)
             .join(Case, Case.id == Approval.case_id)
-            .outerjoin(AgentTask, AgentTask.id == Approval.target_id)
             .where(Approval.status == "pending")
             .order_by(Approval.requested_at)
         )
-    return [
-        PendingApproval(
-            approval_id=approval.id,
-            case_number=case_number,
-            action=(refs or {}).get("step"),
-            summary=approval.request_summary,
-            requested_at=approval.requested_at,
-        )
-        for approval, case_number, refs in rows.all()
-    ]
+        if documents_only:
+            query = query.where(Approval.target_type == "document")
+        found = []
+        for approval, case_number in (await session.execute(query)).all():
+            task = await approval_task(session, approval)
+            found.append(
+                PendingApproval(
+                    approval_id=approval.id,
+                    case_number=case_number,
+                    action=((task.result_refs or {}) if task else {}).get("step"),
+                    summary=approval.request_summary,
+                    requested_at=approval.requested_at,
+                    document_id=approval.target_document_id,
+                    sha256=approval.target_hash,
+                    approval_type=approval.approval_type,
+                )
+            )
+    return found
 
 
 async def workflow_for_approval(db: Database, approval_id: UUID) -> str:
     """The lifecycle workflow waiting for this approval (recorded on the case's plan)."""
     async with db.session() as session:
-        workflow_id = await session.scalar(
-            select(AgentPlan.plan["temporal_workflow_id"].astext)
-            .join(AgentTask, AgentTask.plan_id == AgentPlan.id)
-            .join(Approval, Approval.target_id == AgentTask.id)
-            .where(Approval.id == approval_id)
+        approval = await session.get(Approval, approval_id)
+        task = await approval_task(session, approval) if approval else None
+        workflow_id = (
+            await session.scalar(
+                select(AgentPlan.plan["temporal_workflow_id"].astext).where(
+                    AgentPlan.id == task.plan_id
+                )
+            )
+            if task is not None and task.plan_id is not None
+            else None
         )
     if not workflow_id:
         raise NotFoundError(f"No waiting workflow for approval {approval_id}")
@@ -92,11 +117,15 @@ async def user_id_for_email(db: Database, email: str) -> UUID:
 # ---------------------------------------------------------------- recording (activity)
 
 
-async def record_decision(db: Database, params: DecisionInput) -> DecisionRecorded:
+async def record_decision(
+    db: Database, params: DecisionInput, *, settings: Settings | None = None
+) -> DecisionRecorded:
     """Persist a reviewer's decision. Idempotent for the same reviewer + decision.
 
     Who may decide comes from the firm rule the approval step names (`approver_roles`); the
     approvals trigger enforces the attorney role for attorney approvals as a last line of defence.
+    A document approval is recorded only while the document (and, with `settings`, its stored
+    file) still matches the approval's sha256; the document's status follows the decision.
     """
     status = APPROVAL_STATUS_FOR[params.decision]
     async with db.session() as session:
@@ -112,7 +141,7 @@ async def record_decision(db: Database, params: DecisionInput) -> DecisionRecord
                 )
             raise ConflictError(f"Approval {approval.id} was already decided ({approval.status})")
 
-        task = await session.get(AgentTask, approval.target_id)
+        task = await approval_task(session, approval)
         refs = (task.result_refs or {}) if task else {}
         rule_key = refs.get("approval_rule")
         rule = (await load_rule_set(session)).get(rule_key) if rule_key else None
@@ -127,6 +156,11 @@ async def record_decision(db: Database, params: DecisionInput) -> DecisionRecord
                 f"Reviewer lacks a role allowed to decide {refs.get('step')} "
                 f"({sorted(allowed_roles)})"
             )
+        document = (
+            await check_document_decision(session, settings, approval)
+            if approval.target_type == "document"
+            else None
+        )
         try:
             await session.execute(
                 update(Approval)
@@ -138,6 +172,8 @@ async def record_decision(db: Database, params: DecisionInput) -> DecisionRecord
                     decided_at=func.now(),
                 )
             )
+            if document is not None:
+                await apply_document_decision(session, approval, document, status)
             session.add(
                 CaseEvent(
                     case_id=approval.case_id,
@@ -146,7 +182,15 @@ async def record_decision(db: Database, params: DecisionInput) -> DecisionRecord
                     actor_type="human",
                     actor_id=params.reviewer_user_id,
                     correlation_id=approval.id,
-                    payload={"approval_id": str(approval.id), "task_id": str(approval.target_id)},
+                    payload={
+                        "approval_id": str(approval.id),
+                        "task_id": str(task.id if task else approval.target_id),
+                        **(
+                            {"document_id": str(document.id), "sha256": document.sha256}
+                            if document is not None
+                            else {}
+                        ),
+                    },
                 )
             )
             await session.commit()

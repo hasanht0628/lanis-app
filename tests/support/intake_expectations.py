@@ -29,7 +29,7 @@ REASON_FOR_CASE = {
     "002714842": "media_not_received",
     "002087480": "below_suit_minimum",
     "001554433": "outside_footprint",
-    "003945353": None,
+    "003945353": "name_may_be_truncated",
     "003643250": "balance_not_reconciled",
     "000505617": "po_box_only",
     "002561840": "zip_state_mismatch",
@@ -38,6 +38,15 @@ REASON_FOR_CASE = {
     "004589922": "unknown_product_code",
     "001919532": "missing_account_date",
     "000160998": "duplicate_placement",
+}
+
+
+# Where the project owner decided differently from the client's CSV (memory.md rule 9 makes the
+# CSV the source of truth otherwise). case id -> (outcome, decision).
+OWNER_OVERRIDES = {
+    # The name fills all 43 characters of the name field and is probably cut off: FLAG it at
+    # intake so it never reaches a notice or a lawsuit (docs/case_data_decisions.md D12).
+    "003945353": ("FLAG", "D12, 2026-11-25"),
 }
 
 
@@ -57,6 +66,8 @@ def load_expectations() -> list[Expectation]:
     for row in rows:
         case_id = row["case_id"].strip().zfill(9)
         outcome = row["expected_intake_outcome"].split()[0].upper()
+        if case_id in OWNER_OVERRIDES:
+            outcome = OWNER_OVERRIDES[case_id][0]
         assert case_id in REASON_FOR_CASE, f"unmapped test case {case_id}"
         expectations.append(
             Expectation(

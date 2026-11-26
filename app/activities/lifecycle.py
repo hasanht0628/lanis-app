@@ -8,12 +8,14 @@ from temporalio import activity
 
 from app.core.config import Settings
 from app.db.session import Database
-from app.services import approvals, lifecycle, lifecycle_steps
+from app.services import approvals, document_approvals, lifecycle, lifecycle_steps
 from app.workflows.contracts.approvals import DecisionInput, DecisionRecorded
 from app.workflows.contracts.lifecycle import (
     BeginStepInput,
     DeadlineInfo,
     DeadlineInput,
+    DocumentApprovalInput,
+    DocumentApprovalRequest,
     EscalateInput,
     FinishPlanInput,
     FinishStepInput,
@@ -96,13 +98,19 @@ class LifecycleActivities:
     async def request_approval(self, params: RequestApprovalInput) -> UUID:
         return await lifecycle.request_approval(self._db, params)
 
+    @activity.defn(name="lifecycle.request_document_approval")
+    async def request_document_approval(
+        self, params: DocumentApprovalInput
+    ) -> DocumentApprovalRequest:
+        return await document_approvals.request_document_approval(self._db, self._settings, params)
+
     @activity.defn(name="lifecycle.withdraw_approval")
     async def withdraw_approval(self, approval_id: UUID) -> None:
         await lifecycle.withdraw_approval(self._db, approval_id)
 
     @activity.defn(name="lifecycle.record_decision")
     async def record_decision(self, params: DecisionInput) -> DecisionRecorded:
-        return await approvals.record_decision(self._db, params)
+        return await approvals.record_decision(self._db, params, settings=self._settings)
 
     # ------------------------------------------------------------ holds / escalation
 
@@ -152,6 +160,7 @@ class LifecycleActivities:
             self.run_check,
             self.call_integration,
             self.generate_document,
+            self.request_document_approval,
             self.run_action,
             self.open_deadline,
             self.complete_deadline,

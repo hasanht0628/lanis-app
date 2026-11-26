@@ -51,10 +51,29 @@ INTEGRATIONS: dict[tuple[str, str], Block] = {
         ("clear", "active_duty"),
     ),
     ("print_vendor", "mail_letter"): Block(
-        "Print and mail a generated letter (first-class mail).",
-        ("mailed",),
+        "Print and mail a generated letter (first-class mail). A letter is mailed on its letter "
+        "date only; later -> `letter_date_passed` (nothing mailed, regenerate it).",
+        ("mailed", "letter_date_passed"),
+    ),
+    # Stub until a real e-filing vendor exists (the fake files instantly).
+    ("court_efile", "file_document"): Block(
+        "File a generated court document (e-filing).",
+        ("filed",),
     ),
 }
+
+# Integration operations that send a generated document out of the firm. They name the document
+# step in `params.document_step`; the definition must approve it first (document_approval), and
+# the code re-checks the approval before the vendor call (decision D28).
+DOCUMENT_RELEASE_OPERATIONS: frozenset[str] = frozenset({"mail_letter", "file_document"})
+
+# A document_approval step: the document's approval class decides who approves (firm rules).
+DOCUMENT_APPROVAL_OUTCOMES: tuple[str, ...] = (
+    "approved",
+    "not_required",
+    "changes_requested",
+    "rejected",
+)
 
 # Agent steps (app/workflows/case_lifecycle.py runs them durably). The outcome is computed by
 # code from the agent's output, never chosen freely by the model.
@@ -72,9 +91,11 @@ ACTIONS: dict[str, Block] = {
     "release_hold": Block("Release the case's active hold(s) of params.hold_type.", ("released",)),
 }
 
-# Locked, versioned document templates (templates/<name>/v<version>.txt).
-TEMPLATES: dict[str, int] = {
-    "validation_notice": 1,
+# Document templates a lifecycle may generate: keys of the firm's template package
+# (document_templates/, versions in the `document_templates` table; the newest approved version
+# is used). The case data is built from the database by app/documents/case_data.py.
+TEMPLATES: dict[str, str] = {
+    "L01": "Validation notice (Reg F Model Form B-1)",
 }
 
 STEP_KINDS: tuple[str, ...] = (
@@ -83,6 +104,7 @@ STEP_KINDS: tuple[str, ...] = (
     "agent",
     "approval",
     "document",
+    "document_approval",
     "action",
     "wait",
 )
@@ -104,6 +126,8 @@ def outcomes_for(kind: str, ref: str | tuple[str, str] | None) -> tuple[str, ...
         return APPROVAL_OUTCOMES
     elif kind == "document":
         return ("generated",) if ref in TEMPLATES else None
+    elif kind == "document_approval":
+        return DOCUMENT_APPROVAL_OUTCOMES if ref else None
     elif kind == "wait":
         return ("elapsed",)
     else:

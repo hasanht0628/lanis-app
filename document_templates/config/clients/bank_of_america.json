@@ -7,6 +7,8 @@
   "payment_methods": null,
   "account_description": "an account",
   "show_previous_account_number": true,
+  "account_number_display": {"last_digits": 4, "mask": "xxxx"},
+  "account_type_labels": {"credit_card": "credit card", "retail_card": "retail credit card", "personal_loan": "personal loan", "auto_deficiency": "auto loan deficiency"},
   "attorney_note": "Your firm previously told Bank of America that it represents the account holder named above on this account, so we are sending this notice to you. Please give it to your client.",
   "letter_disclosures": ["Bank of America, N.A. is the original and current creditor."],
   "validation_notice_extra": [],
