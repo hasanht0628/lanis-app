@@ -1,4 +1,4 @@
-"""Run and drive a case through its lifecycle workflow (dev tool; Phase 5 adds the API).
+"""Run and drive a case through its lifecycle workflow (dev tool; the staff API / web UI too).
 
   make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]   start (needs `make worker`)
   make case-status case=SYN-00002                                where is it, what happened
@@ -16,10 +16,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import Awaitable
 from uuid import UUID
 
 from sqlalchemy import select, update
-from temporalio.client import WorkflowUpdateFailedError
 from temporalio.service import RPCError
 
 from app.core.config import get_settings
@@ -29,9 +29,9 @@ from app.db.session import Database
 from app.observability.logging import configure_logging
 from app.orchestration.client import connect_temporal
 from app.orchestration.starters import start_lifecycle
-from app.services.approvals import innermost_message, user_id_for_email
+from app.services import case_actions
+from app.services.approvals import user_id_for_email
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow, lifecycle_workflow_id
-from app.workflows.contracts.lifecycle import ReleaseHoldInput, ReportEventInput, ResumeInput
 
 
 async def resolve_case(db: Database, ref: str) -> Case:
@@ -147,17 +147,11 @@ async def show_status(db: Database, case: Case) -> None:
             print(line)
 
 
-async def send_update(case: Case, name: str, payload: object) -> int:
-    settings = get_settings()
-    client = await connect_temporal(settings.temporal)
-    handle = client.get_workflow_handle(lifecycle_workflow_id(case.id))
+async def send_update(action: Awaitable[object]) -> int:
     try:
-        result = await handle.execute_update(name, payload)
-    except WorkflowUpdateFailedError as exc:
-        print(f"Refused: {innermost_message(exc)}", file=sys.stderr)
-        return 1
-    except RPCError as exc:
-        print(f"Refused: {exc.message}", file=sys.stderr)
+        result = await action
+    except LanisError as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
         return 1
     print(f"ok: {result}")
     return 0
@@ -187,16 +181,22 @@ async def main(args: argparse.Namespace) -> int:
             await show_status(db, case)
             return 0
         by = await user_id_for_email(db, args.by)
+        client = await connect_temporal(settings.temporal)
         if args.command == "event":
-            payload: object = ReportEventInput(
-                event_type=args.event, reported_by_user_id=by, note=args.note
+            return await send_update(
+                case_actions.report_event(
+                    client, case.id, event_type=args.event, user_id=by, note=args.note
+                )
             )
-            return await send_update(case, "report_event", payload)
         if args.command == "release":
-            payload = ReleaseHoldInput(hold_id=UUID(args.hold), user_id=by, notes=args.note)
-            return await send_update(case, "release_hold", payload)
-        payload = ResumeInput(target=args.to, user_id=by, notes=args.note)
-        return await send_update(case, "resume", payload)
+            return await send_update(
+                case_actions.release_hold(
+                    client, case.id, hold_id=UUID(args.hold), user_id=by, notes=args.note
+                )
+            )
+        return await send_update(
+            case_actions.resume(client, case.id, target=args.to, user_id=by, notes=args.note)
+        )
     except LanisError as exc:
         print(f"Failed: {exc}", file=sys.stderr)
         return 1

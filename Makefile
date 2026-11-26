@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template web web-install web-types web-check web-build approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -62,6 +62,23 @@ release-hold: ## Release a hold, e.g. `make release-hold case=SYN-00002 hold=<ho
 resume: ## Continue an escalated case, e.g. `make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com`
 	@test -n "$(case)" -a -n "$(to)" -a -n "$(by)" || (echo 'usage: make resume case=<case> to=stage:<key>|step:<id>|end:<ending> by=<email> [note="..."]' && exit 2)
 	uv run python scripts/lifecycle.py resume $(case) $(to) --by "$(by)" $(if $(note),--note "$(note)",)
+
+# ---------------------------------------------------------------- web app (staff UI)
+web-install: ## Install the web app's dependencies (web/, needs Node 22+)
+	cd web && npm ci
+
+web: ## Run the staff web app on http://localhost:5173 (needs `make api`; sign in as a seeded user)
+	cd web && npm run dev
+
+web-types: ## Regenerate the web app's API types after changing the API (web/openapi.json -> src/api/schema.d.ts)
+	uv run python scripts/export_openapi.py
+	cd web && npm run api-types
+
+web-check: ## Type-check and lint the web app
+	cd web && npm run check
+
+web-build: ## Production build of the web app (web/dist)
+	cd web && npm run build
 
 # ---------------------------------------------------------------- database
 migrate: ## Apply database migrations

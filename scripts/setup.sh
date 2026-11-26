@@ -49,12 +49,13 @@ else
   done
   sed -i.bak "s|__PII_ENCRYPTION_KEY__|$(openssl rand -base64 32)|g" .env
   sed -i.bak "s|__TEMPORAL_PAYLOAD_ENCRYPTION_KEY__|$(openssl rand -base64 32)|g" .env
+  sed -i.bak "s|__AUTH_DEV_SIGNING_KEY__|$(openssl rand -base64 32)|g" .env
   rm -f .env.bak
   chmod 600 .env
   ok "Created .env with random development passwords"
 fi
 # Older .env files predate the encryption keys: add any missing one (never overwrite a key).
-for key_var in PII_ENCRYPTION_KEY TEMPORAL_PAYLOAD_ENCRYPTION_KEY; do
+for key_var in PII_ENCRYPTION_KEY TEMPORAL_PAYLOAD_ENCRYPTION_KEY AUTH_DEV_SIGNING_KEY; do
   if ! grep -qE "^${key_var}=.+" .env; then
     grep -v "^${key_var}=" .env > .env.tmp && mv .env.tmp .env
     echo "${key_var}=$(openssl rand -base64 32)" >> .env
@@ -66,6 +67,11 @@ done
 # ------------------------------------------------------------------------------------------
 step "3/6 Python dependencies"
 uv sync
+if command -v npm >/dev/null 2>&1; then
+  (cd web && npm ci --no-audit --no-fund >/dev/null) && ok "Web app dependencies installed (make web)"
+else
+  warn "npm not found - install Node 22+ to run the staff web app (make web-install)"
+fi
 ok "Python environment ready (.venv)"
 
 # ------------------------------------------------------------------------------------------
