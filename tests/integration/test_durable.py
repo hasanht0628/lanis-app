@@ -9,6 +9,7 @@ workflow sandbox, so workflow and activities see the same override).
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -418,6 +419,19 @@ async def test_the_22_client_test_cases_through_intake_and_lifecycle(
             "SELECT c.case_number FROM communications m JOIN cases c ON c.id = m.case_id",
         )
         assert sorted(r["case_number"] for r in mailed) == sorted(f"NPF-{c}" for c in NOTICE_MAILED)
+        # Each mailed notice is the real L01, built from that case's placement data + notes facts.
+        notices = await fetch(
+            env,
+            "SELECT d.source_type, d.mime_type, e.payload FROM documents d "
+            "JOIN case_events e ON e.case_id = d.case_id AND e.event_type = 'intake.decision' "
+            "WHERE d.status = 'final'",
+        )
+        assert len(notices) == len(NOTICE_MAILED)
+        for notice in notices:
+            assert (notice["source_type"], notice["mime_type"]) == (
+                "template:L01@v1", "application/pdf",
+            )  # fmt: skip
+            assert json.loads(notice["payload"])["facts"]["original_creditor"]["account_ending"]
 
         for handle in handles.values():
             await handle.terminate("test done")

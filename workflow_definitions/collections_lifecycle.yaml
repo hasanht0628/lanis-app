@@ -166,11 +166,14 @@ stages:
 
       - id: generate_notice
         kind: document
-        title: Generate the validation notice (locked template)
-        template: validation_notice
+        title: Generate the validation notice (L01, the client's wording, as a PDF)
+        template: L01
         capabilities: [send_validation_notice]
+        params:
+          validation_period_rule: lifecycle.notice.validation_period
         outcomes:
           generated: next
+          incomplete: escalate # data missing / not reconciling, or client wording not supplied
 
       - id: mail_notice
         kind: integration

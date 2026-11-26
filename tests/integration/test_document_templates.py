@@ -30,6 +30,7 @@ from app.documents.render import TemplateNotReadyError, render_html
 from app.documents.repository import current_template_set, sync_document_templates
 from app.services.documents import generate_case_document
 from app.storage import object_store
+from tests.support.firm_config import load_firm_config
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -84,9 +85,7 @@ async def env(
         storage_dir=tmp_path / "objects",
     )
     attorney = (await fetch(name, "SELECT id FROM users WHERE email = 'attorney@example.com'"))[0]
-    async with db.session() as session:
-        await sync_document_templates(session, library, approved_by_user_id=attorney["id"])
-        await session.commit()
+    await load_firm_config(db)  # rules, workflow definitions, templates (approved by attorney)
     yield {"name": name, "db": db, "settings": settings, "attorney": attorney["id"]}
     await db.dispose()
 
@@ -248,3 +247,80 @@ async def test_unfilled_client_wording_refuses_the_document(
             data=sample_data(library, ["debt_buyer"]),
         )  # fmt: skip
     assert await fetch(env["name"], "SELECT 1 FROM documents WHERE case_id = $1", case_id) == []
+
+
+# ---------------------------------------------------------------- L01 case data (builder)
+
+
+async def build_l01(env: dict[str, Any], number: str) -> Any:
+    from datetime import date
+
+    from app.documents.case_data import BuildRequest, build_case_data
+
+    target = (await fetch(env["name"], "SELECT id FROM cases WHERE case_number = $1", number))[0]
+    async with env["db"].session() as session:
+        return await build_case_data(
+            session,
+            "L01",
+            BuildRequest(case_id=target["id"], plan_id=None, params={},
+                         firm={"name": "Example Law Group, LLC"}, today=date(2026, 11, 20)),
+        )  # fmt: skip
+
+
+async def test_l01_data_for_a_debt_buyer_account(env: dict[str, Any], library: Library) -> None:
+    built = await build_l01(env, "SYN-00004")  # Bluebird (debt buyer), charged off 2025-05-15
+    assert built.ok, built.problems
+    data = built.data
+    assert data["account"]["ownership"] == "debt_buyer"
+    assert data["account"]["creditor_original"] == "Harbor Point Bank (Synthetic)"
+    assert data["account"]["creditor_current"] == "Bluebird Receivables (Synthetic)"
+    # sold 60 days AFTER the charge-off -> on the itemization date the original creditor owned it
+    assert data["account"]["creditor_at_itemization"] == "Harbor Point Bank (Synthetic)"
+    assert data["account"]["last4"] == "4004"
+    assert data["itemization"] == {
+        "date": "May 15, 2025",
+        "amount": "$3,999.99",
+        "interest": "$0.00",
+        "fees": "$0.00",
+        "payments": "$0.00",
+    }
+    assert data["balance"] == {"current": "$3,999.99"}
+    assert data["validation"] == {"end_date": "January 1, 2027"}  # rule: +2 +5 business, +30
+    assert data["letter"]["attorney_reviewed"] is False  # no plan / no attorney sign-off here
+    assert data["recipient"]["city_state_zip"] == "Columbus, OH 43004"
+    assert built.used["validation_end_date"] == "lifecycle.notice.validation_period@v1"
+
+    async with env["db"].session() as session:
+        parts = await current_template_set(session, "L01", "default")
+    text = pdf_text(await html_to_pdf(env["settings"], render_html(parts, data)))[0]
+    assert "You had an account with Harbor Point Bank (Synthetic)" in text
+    assert "account number ending in 4004" in text
+    assert "by January 1, 2027" in text
+    assert "no attorney with this firm has personally reviewed" in text
+
+
+async def test_l01_reports_problems_instead_of_guessing(env: dict[str, Any]) -> None:
+    import json
+
+    target = (await fetch(env["name"], "SELECT id FROM cases WHERE case_number = 'SYN-00002'"))[0]
+    sql = "SELECT payload FROM case_events WHERE case_id = $1 AND event_type = 'intake.decision'"
+    [event] = await fetch(env["name"], sql, target["id"])
+    payload = json.loads(event["payload"])
+    payload["facts"]["original_creditor"] = None
+    payload["facts"]["payments_after_charge_off"] = [
+        {"note_lines": [2], "paid_on": "2026-01-05", "amount": "100.00"}
+    ]
+    await fetch(env["name"], "INSERT INTO case_events (case_id, event_type, actor_type, payload) "
+                             "VALUES ($1, 'intake.decision', 'system', $2)",
+                target["id"], json.dumps(payload))  # fmt: skip
+    built = await build_l01(env, "SYN-00002")
+    assert not built.ok and built.data is None
+    assert built.problems == ["the notes do not name the original creditor"]
+
+    payload["facts"]["original_creditor"] = {"note_lines": [1], "name": "X", "account_ending": "12"}
+    await fetch(env["name"], "INSERT INTO case_events (case_id, event_type, actor_type, payload, "
+                             "occurred_at) VALUES ($1, 'intake.decision', 'system', $2, "
+                             "now() + interval '1 second')",
+                target["id"], json.dumps(payload))  # fmt: skip
+    built = await build_l01(env, "SYN-00002")
+    assert built.problems == ["the notes do not give the original account's last 4 digits"]

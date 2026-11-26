@@ -17,6 +17,7 @@ EXPECTED = {
     "consumers": 6,
     "accounts": 6,
     "cases": 6,
+    "case_events": 6,  # one synthetic intake decision (notes facts) per case
     "agent_definitions": 2,  # notes_extraction, pre_demand_checklist
     # Deliberately empty (decision #24): no invented compliance rules or legal deadlines.
     "policy_rules": 0,

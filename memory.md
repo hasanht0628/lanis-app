@@ -74,7 +74,6 @@ agents/definitions.yaml                 agent prompts + settings
 workflow_definitions/*.yaml             case lifecycles
 document_templates/                     the firm's 56 letter/court templates (Jinja2 HTML), client wording,
                                         Ohio constants, case-data JSON Schema, samples, preview PDFs
-templates/<name>/v<n>.txt               OLD placeholder notice used by the lifecycle until step B
 migrations/versions/                    Alembic (3 revisions)
 docs/                                   canonical SQL, decisions, V1.2 design guides, lifecycle guide,
                                         docs/case file/ = client test file + layout + 22 test cases
@@ -255,6 +254,9 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * Intake rules name a **lifecycle hold type** (`parameters.hold`); the hold's restrictions are read
   from the client's workflow definition when the case is created. `make load-workflows` refuses a
   definition missing a hold type a rule uses.
+* Notes facts also include `original_creditor` (name + account ending) and `sale` (purchase
+  date) - used by the validation notice. Agent prompt in `agents/definitions.yaml` (v3);
+  the offline fake (`tests/support/fake_extractor.py`) reads the same NPF note formats.
 * SOL: NY rule (3 years from the later of first delinquency / last payment) + fallback to the
   client's own calculation (both `needs_attorney_confirmation`); suit minimum $250 is a
   **placeholder**; FL is outside the footprint.
@@ -272,8 +274,9 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * **Catalog** (`app/lifecycle/catalog.py`): the building blocks and the outcomes each can return.
   Checks: `intake_outcome`, `scrub_freshness`, `pre_print`. Integrations: `dmdc/scra_check`,
   `lexisnexis/consumer_scrub`, `print_vendor/mail_letter`. Agent: `pre_demand_checklist`. Action:
-  `release_hold`. Template: `validation_notice` v1. Plus approval and wait. `failed` = system
-  failure (escalates unless mapped).
+  `release_hold`. Template: `L01` (outcomes generated / incomplete; data builder in
+  `app/documents/case_data.py BUILDERS`, same keys). Plus approval and wait. `failed` = system
+  failure (escalates unless mapped). Rules named in step `params` (`*_rule`) must be in force.
 * **Validation** before loading: every possible outcome mapped, no impossible outcomes, every
   target / rule / block / hold type exists, every step reachable, roles valid, closing endings
   have a reason.
@@ -298,12 +301,14 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   DB trigger), `submit_decision` (finds the workflow via the plan, sends the Update),
   `list_pending`.
 * **Fake vendors** return "clear"/"mailed" unless `accounts.extra_data.fake_vendor` says otherwise;
-  refused outside local/test. Documents: locked template, values filled from the case, stored
-  encrypted; the template text is a **placeholder** until the attorney-approved Reg F form exists.
+  refused outside local/test. Documents: see section 11 - the notice is the attorney-approved
+  L01 template filled by a deterministic builder, as a PDF.
 * **Firm rules used by the lifecycle** (`lifecycle.*`): approval rules (intake_review,
   pre_demand, litigious_review, closing_review), `lifecycle.signoff.send_validation_notice`,
   `lifecycle.scrub.scra_max_age_pre_demand` (30 days), `lifecycle.suit.earliest_after_notice`
-  (45 days, calendar days, UTC). Timings are from the firm's 2023 map: need attorney confirmation.
+  (45 days, calendar days, UTC), `lifecycle.notice.validation_period` (print lead 2 business days
+  = firm policy; + 5 business days assumed receipt + 30 days = Reg F 1006.34(b)(5)). All timing
+  rules carry `needs_attorney_confirmation`.
 
 ## 11. Document templates (app/documents, document_templates/, revision 9)
 
@@ -333,8 +338,19 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   case's client (`clients.config.document_settings`, default `default`) -> HTML -> PDF -> encrypted
   store -> `documents` (application/pdf, `source_type template:L01@v3`, sha256 of the PDF) +
   `document_template_uses` + `document.generated` event. No transaction is held during the PDF call.
-* **Not yet:** building the case data from the database (step B - the lifecycle's validation
-  notice still uses the old placeholder), e-signature (SignWell, planned).
+* **L01 in the lifecycle** (`generate_notice` step, `app/documents/case_data.py`): data built
+  from the placement file (name, address, current creditor, current balance = YGC "Debt amount",
+  charge-off date) + the intake notes facts in the latest `intake.decision` case event (charge-off
+  amount, interest, payments after charge-off, `original_creditor` name + account ending, `sale`
+  date) + whether an ATTORNEY approved this plan's pre-demand review (`letter.attorney_reviewed`)
+  + the validation-period rule. Itemization date = charge-off date. Amounts must reconcile
+  (charge-off + interest - payments = current balance; fees $0.00 only by that arithmetic), dates
+  must agree between file and notes, the original account's last 4 digits must exist - otherwise
+  outcome `incomplete` (escalate), never a guess. Business days: `app/documents/formatting.py`
+  (weekends + federal holidays via the `holidays` package). Letter date = Ohio local date.
+* **Not yet:** the attorney copy (represented consumers are blocked at mailing), state-specific
+  notice disclosures beyond L01 (NY/NJ consumers), other templates in the lifecycle (their stages
+  are not built), e-signature (SignWell, planned).
 * **Content issues in the package** (not code): LVNV privacy notice is an `[Insert ...]`
   placeholder (L01 for LVNV is refused); "N.A.." double period wherever a sentence ends with a
   creditor name ending in "N.A." (11 previews show it).

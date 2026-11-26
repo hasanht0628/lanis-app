@@ -8,6 +8,8 @@ result. People act through the same paths as the CLI (approvals service, workflo
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -19,6 +21,7 @@ import pytest
 import yaml
 from pydantic import SecretStr
 from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
+from pypdf import PdfReader
 from temporalio.client import WorkflowHandle, WorkflowUpdateFailedError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer
@@ -253,12 +256,24 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
 
     [document] = await fetch(env, "SELECT * FROM documents WHERE case_id = $1", target)
     assert (document["document_type"], document["status"], document["source_type"]) == (
-        "validation_notice", "final", "template:validation_notice@v1",
+        "L01", "final", "template:L01@v1",
     )  # fmt: skip
-    text = await object_store(env["settings"]).get_text(document["storage_key"])
-    assert "Jordan Testcase" in text and "PLACEHOLDER TEMPLATE" in text
+    assert document["mime_type"] == "application/pdf"
+    pdf = await object_store(env["settings"]).get_bytes(document["storage_key"])
+    assert hashlib.sha256(pdf).hexdigest() == document["sha256"]
+    text = " ".join(" ".join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages).split())
+    assert "Jordan Testcase" in text and "Northwind Lending (Synthetic)" in text
+    assert "account number ending in 4002" in text  # original account digits (seeded notes fact)
+    assert "Total amount of the debt now: $8,120.55" in text
+    # the pre-demand review was approved by an attorney -> no "no attorney has reviewed" line
+    assert "no attorney with this firm has personally reviewed" not in text
+    generated = (await fetch(env, "SELECT payload FROM case_events WHERE case_id = $1 AND "
+                                  "event_type = 'document.generated'", target))[0]  # fmt: skip
+    assert json.loads(generated["payload"])["versions"] == [
+        "L01@v1", "firm@v1", "state:OH@v1", "client:default@v1", "schema:case@v1",
+    ]  # fmt: skip
     raw = (env["settings"].storage_dir / document["storage_key"]).read_bytes()
-    assert b"Jordan" not in raw  # stored encrypted
+    assert not raw.startswith(b"%PDF")  # stored encrypted
 
     [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
     assert (mail["channel"], mail["direction"], mail["status"]) == ("mail", "outbound", "sent")
@@ -407,6 +422,31 @@ async def test_an_edited_definition_cannot_skip_the_attorney_sign_off(
         resume.model_copy(update={"user_id": await user(env, "attorney@example.com")}),
     )
     assert (await handle.result()).ending == "closed_returned_to_client"
+
+
+async def test_a_notice_whose_numbers_do_not_reconcile_goes_to_a_person(
+    env: dict[str, Any],
+) -> None:
+    """The notice builder never guesses: a later intake decision whose notes facts claim interest
+    the file's balance does not include -> `incomplete` -> escalated, nothing generated."""
+    target = await case_id(env, "SYN-00002")
+    [latest] = await fetch(env, "SELECT payload FROM case_events WHERE case_id = $1 AND "
+                                "event_type = 'intake.decision'", target)  # fmt: skip
+    payload = json.loads(latest["payload"])
+    payload["facts"]["post_charge_off_interest"]["amount"] = "25.00"
+    insert = ("INSERT INTO case_events (case_id, event_type, actor_type, payload) "
+              "VALUES ($1, 'intake.decision', 'system', $2)")  # fmt: skip
+    await fetch(env, insert, target, json.dumps(payload))
+
+    handle, _ = await start(env, "SYN-00002")
+    progress = await until(handle, at_approval("attorney_pre_demand_review"))
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    progress = await until(handle, lambda p: p.state == "escalated")
+    assert progress.step == "generate_notice"
+    assert "does not reconcile" in (progress.escalation_reason or "")
+    assert ("generate_notice", "incomplete") in await steps(env, target)
+    assert await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target) == []
+    await handle.terminate("test done")
 
 
 async def test_running_cases_keep_their_definition_version(env: dict[str, Any]) -> None:

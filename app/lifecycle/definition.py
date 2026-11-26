@@ -296,6 +296,10 @@ def _validate_step(
         return [f"{where}: unknown {step.kind} {step.ref!r}"]
     if step.kind in ("approval", "wait") and rule_keys is not None and step.ref not in rule_keys:
         problems.append(f"{where}: rule {step.ref!r} is not in force")
+    if rule_keys is not None:  # rules named in params (e.g. max_age_rule) must be in force too
+        for name, value in sorted(step.params.items()):
+            if name.endswith("_rule") and value not in rule_keys:
+                problems.append(f"{where}: params.{name} {value!r} is not in force")
     if step.kind == "agent" and not step.params.get("checklist"):
         problems.append(f"{where}: an agent step needs params.checklist")
 

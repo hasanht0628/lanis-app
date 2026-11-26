@@ -8,9 +8,7 @@ Timings come from firm rules (`lifecycle.*` in policy_rules), never from code.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import string
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -21,7 +19,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import PROJECT_ROOT, Settings
+from app.core.config import Settings
 from app.core.errors import ConfigurationError, NotFoundError, PermanentBusinessError
 from app.db.models import (
     Account,
@@ -40,9 +38,17 @@ from app.db.models import (
     IntegrationOperation,
 )
 from app.db.session import Database
+from app.documents.case_data import BuildRequest, build_case_data
+from app.documents.formatting import firm_date
+from app.documents.render import (
+    DocumentDataError,
+    TemplateNotApplicableError,
+    TemplateNotReadyError,
+)
 from app.integrations import adapter_for
 from app.lifecycle.catalog import CHECKS, INTEGRATIONS, TEMPLATES
 from app.rules.repository import load_rule_set
+from app.services.documents import store_case_document, template_set_for_case
 from app.services.lifecycle import _event
 from app.storage import object_store
 from app.workflows.contracts.lifecycle import DeadlineInfo, DeadlineInput, StepInput, StepResult
@@ -50,8 +56,6 @@ from app.workflows.contracts.lifecycle import DeadlineInfo, DeadlineInput, StepI
 log = structlog.get_logger(__name__)
 
 SCRUB_CHECK_TYPE = {"lexisnexis": "scrub.lexisnexis", "dmdc": "scrub.scra"}
-TEMPLATES_DIR = PROJECT_ROOT / "templates"
-FIRM_NAME = "[Firm name - set in the approved template]"
 
 
 async def _case_parts(session: AsyncSession, case_id: UUID) -> tuple[Case, Account, Consumer]:
@@ -341,16 +345,15 @@ async def _record_mailing(
 # ---------------------------------------------------------------- documents
 
 
-def _template(name: str) -> tuple[int, string.Template, str]:
-    version = TEMPLATES.get(name)
-    if version is None:
-        raise ConfigurationError(f"Unknown template {name!r}")
-    text = (TEMPLATES_DIR / name / f"v{version}.txt").read_text()
-    return version, string.Template(text), text
-
-
 async def generate_document(db: Database, settings: Settings, params: StepInput) -> StepResult:
-    """Fill a locked, versioned template with the case's data and store it (encrypted)."""
+    """Fill an attorney-approved template (newest version) with this case's data -> PDF.
+
+    The data comes from a deterministic builder (app/documents/case_data.py); if it is missing or
+    does not reconcile, or the client's wording is not supplied yet, nothing is generated and the
+    step returns `incomplete` (the definition sends the case to a person).
+    """
+    if params.name not in TEMPLATES:
+        raise ConfigurationError(f"Unknown document template {params.name!r}")
     async with db.session() as session:
         existing = await session.scalar(
             select(Document).where(
@@ -361,58 +364,44 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
         if existing is not None:  # repeated activity
             return StepResult(
                 outcome="generated",
-                detail=f"{existing.document_type} v{existing.version}",
+                detail=f"{existing.source_type} (already generated)",
                 refs={"document_id": str(existing.id)},
             )
-        case, account, consumer = await _case_parts(session, params.case_id)
-        version, template, raw = _template(params.name)
-        address = _address(consumer)
+    parts = await template_set_for_case(db, params.case_id, params.name)
+    async with db.session() as session:
         now = await session.scalar(select(func.now()))
-        text = template.substitute(
-            firm_name=FIRM_NAME,
-            notice_date=now.date().isoformat(),
-            consumer_name=consumer.legal_name,
-            address_line1=address.get("line1", ""),
-            address_city=address.get("city", ""),
-            address_state=address.get("state", ""),
-            address_zip=address.get("zip", ""),
-            case_number=case.case_number,
-            creditor_name=account.creditor_name or "",
-            currency=account.currency,
-            balance=f"{account.current_balance:.2f}" if account.current_balance else "0.00",
+        built = await build_case_data(
+            session,
+            params.name,
+            BuildRequest(
+                case_id=params.case_id,
+                plan_id=params.plan_id,
+                params=params.params,
+                firm=parts.firm.settings(),
+                today=firm_date(now),
+            ),
         )
-        storage_key, sha256 = await object_store(settings).put_text("documents", text)
-        document = Document.new_root(
-            case_id=case.id,
-            document_type=params.name,
-            title=params.name.replace("_", " ").capitalize(),
-            source_type=f"template:{params.name}@v{version}",
-            storage_key=storage_key,
-            sha256=sha256,
-            mime_type="text/plain",
-            status="approved",
-            created_by_actor_type="system",
-            created_by_actor_id=params.task_id,
+    if not built.ok:
+        return StepResult(outcome="incomplete", detail="; ".join(built.problems))
+    assert built.data is not None
+    try:
+        made = await store_case_document(
+            db,
+            settings,
+            case_id=params.case_id,
+            parts=parts,
+            data=built.data,
+            actor_type="system",
+            actor_id=params.task_id,
+            status="approved",  # attorney-approved template + sign-off gate; `final` once mailed
         )
-        session.add(document)
-        await session.flush()
-        session.add(
-            _event(
-                case.id,
-                "document.generated",
-                {
-                    "document_id": str(document.id),
-                    "template": f"{params.name}@v{version}",
-                    "template_sha256": hashlib.sha256(raw.encode()).hexdigest(),
-                },
-                correlation=params.task_id,
-            )
-        )
-        await session.commit()
+    except (DocumentDataError, TemplateNotApplicableError, TemplateNotReadyError) as exc:
+        return StepResult(outcome="incomplete", detail=exc.public_detail)
+    log.info("document.generated", case_id=str(params.case_id), template=made.template)
     return StepResult(
         outcome="generated",
-        detail=f"{params.name} from template v{version}",
-        refs={"document_id": str(document.id)},
+        detail=f"{made.template} ({', '.join(made.versions[1:])})",
+        refs={"document_id": str(made.document_id), "template": made.template, **built.used},
     )
 
 

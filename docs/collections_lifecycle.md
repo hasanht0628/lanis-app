@@ -5,8 +5,9 @@ case's lifecycle (stages 01-05 of the firm's collections map), to where a case s
 step says **what happens**, **where it is defined** (data you edit) and **where it is coded**.
 
 > Built today: intake + lifecycle stages 01-04, the pre-suit wait (05), litigious review, SCRA
-> refresh and the attorney closing review. Vendors are **fakes**, the notice text is a
-> **placeholder**, and stages 05 (collection activity) to 11 are not built yet.
+> refresh and the attorney closing review. Vendors are **fakes**; the validation notice is the
+> firm's attorney-approved **L01** template (PDF); stages 05 (collection activity) to 11 are not
+> built yet.
 
 ---
 
@@ -34,7 +35,8 @@ Temporal holds the execution state (where each workflow is, what it waits for).
 | Firm rules (intake + lifecycle) | [rules/baseline_rules.yaml](../rules/baseline_rules.yaml) | `make load-rules` | [app/rules/repository.py](../app/rules/repository.py) |
 | Agent prompts | [agents/definitions.yaml](../agents/definitions.yaml) | `make load-agents` | [app/agents/](../app/agents/) |
 | The lifecycle (stages, steps, holds, events) | [workflow_definitions/collections_lifecycle.yaml](../workflow_definitions/collections_lifecycle.yaml) | `make load-workflows` | [app/workflows/case_lifecycle.py](../app/workflows/case_lifecycle.py) |
-| Letter templates | [templates/](../templates/) | (read at run time) | [app/services/lifecycle_steps.py](../app/services/lifecycle_steps.py) |
+| Letter templates | [document_templates/](../document_templates/) | `make load-templates by=<attorney>` | [app/documents/](../app/documents/), [app/services/documents.py](../app/services/documents.py) |
+| Notice data (from the case) | — | — | [app/documents/case_data.py](../app/documents/case_data.py) |
 
 Every YAML change becomes a **new version** in the database; the previous version is retired,
 never overwritten. A running case keeps the workflow definition version it started on.
@@ -185,7 +187,7 @@ stateDiagram-v2
         pre_print --> generate_notice: pass
         generate_notice --> mail_notice: generated
     }
-    validation_notice --> Escalated: pre-print fail
+    validation_notice --> Escalated: pre-print fail / notice incomplete
     validation_notice --> pre_suit_collection: mailed
 
     state "05 Pre-suit (wait only)" as pre_suit_collection {
@@ -244,7 +246,7 @@ recording the approving attorney) → 03. Rejected → closing review.
 | Step | Kind | What happens | Outcomes → where |
 |---|---|---|---|
 | `pre_print` | check | Full mailing address, balance > 0, creditor, both scrubs clear | pass → next · fail → escalate |
-| `generate_notice` | document | **Gate:** sign-off present + no hold blocking `send_validation_notice`. Locked template `validation_notice` v1 filled in, stored encrypted → `documents` row (`source_type template:validation_notice@v1`) | generated → next |
+| `generate_notice` | document | **Gate:** sign-off present + no hold blocking `send_validation_notice`. Builds the notice data from the case (below), fills the newest approved **L01** with the client's wording (`clients.config.document_settings`, default `default`), PDF via Gotenberg, stored encrypted → `documents` row (`source_type template:L01@v<n>`) + `document_template_uses` (every version used) | generated → next; **incomplete** (data missing or not reconciling, or client wording not supplied) → escalate |
 | `mail_notice` | integration (print vendor, **fake**) | **Gate:** also `contact_consumer`. Mail only, never electronic → `integration_operations`, `communications`, `communication_deliveries`, document → final, `validation_notice.mailed` event | mailed → 05 |
 
 #### 05 Pre-suit collection (wait only)
@@ -408,11 +410,31 @@ Seed users: `attorney@example.com` (attorney + reviewer), `reviewer@example.com`
    register it in [app/lifecycle/catalog.py](../app/lifecycle/catalog.py) with its outcomes and
    implement it in [app/services/lifecycle_steps.py](../app/services/lifecycle_steps.py).
 
+### Where the validation notice's values come from
+
+[app/documents/case_data.py](../app/documents/case_data.py) builds L01's data deterministically and
+**never guesses**: if a value is missing or the numbers do not reconcile, the step returns
+`incomplete` and the case goes to a person.
+
+| Notice value | Source |
+|---|---|
+| Consumer name and mailing address | placement file (`consumers`) |
+| Current creditor, current balance | placement file (`accounts.creditor_name`, `current_balance` = the YGC "Debt amount") |
+| Itemization date | the **charge-off date** (Reg F allows it); must match between the file and the notes |
+| Amount on the itemization date, interest, payments since | notes facts (charge-off amount, post-charge-off interest, payments after charge-off), each cited to a note line |
+| Fees | $0.00 only because the arithmetic proves it: charge-off + interest − payments must equal the current balance, otherwise `incomplete` |
+| Original creditor, account ending | notes fact `original_creditor` ("ORIGINAL CREDITOR: …; ORIG ACCT ENDING 6440") |
+| Creditor on the itemization date | the original creditor unless the notes' sale date is on/before the charge-off |
+| Validation end date | firm rule `lifecycle.notice.validation_period`: notice date + 2 business days print lead (firm policy) + 5 business days assumed receipt + 30 days (12 CFR 1006.34(b)(5)); business days skip weekends and federal holidays |
+| "An attorney reviewed your account" | true only if an **attorney** approved this plan's pre-demand review |
+| Letter date / reference | today in Ohio (America/New_York) / the case number |
+
 ## 10. Not built yet
 
 * Real vendors (DMDC, LexisNexis, PACER, print/mail, e-filing, payments): fakes only, refused
   outside local/test.
-* The attorney-approved Regulation F notice text (the template is a marked placeholder).
+* The attorney copy of the notice (when the consumer has a lawyer the `represented_by_attorney`
+  hold blocks mailing; sending to counsel is not built).
 * Stage 05 collection activity and stages 06-11; probate/estate handling; sending to counsel.
 * Moving running cases to a new definition version; court/business-day calendars (deadlines are
   calendar days, UTC); the mail-sorting agent that will report events automatically.

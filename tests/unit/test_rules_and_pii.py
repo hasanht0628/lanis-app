@@ -11,7 +11,7 @@ from tests.support.intake_fixtures import RULES_FILE
 
 def test_baseline_rules_file_is_valid() -> None:
     rules = read_rule_file(RULES_FILE)
-    assert len(rules) == 18
+    assert len(rules) == 19
     for rule in rules:
         if rule["rule_key"].startswith("intake."):
             assert rule["parameters"]["outcome"] in ENFORCEMENT_FOR_OUTCOME
@@ -26,6 +26,7 @@ def test_lifecycle_timings_are_marked_for_attorney_confirmation() -> None:
     assert {r["rule_key"] for r in timed} == {
         "lifecycle.scrub.scra_max_age_pre_demand",
         "lifecycle.suit.earliest_after_notice",
+        "lifecycle.notice.validation_period",
     }
     for rule in timed:
         assert rule["parameters"]["needs_attorney_confirmation"] is True

@@ -77,7 +77,7 @@ def test_rules_must_be_in_force_and_blocks_must_exist() -> None:
 
 def test_fields_must_match_the_step_kind() -> None:
     data = raw()
-    step(data, "scrubs", "scra_scrub")["template"] = "validation_notice"
+    step(data, "scrubs", "scra_scrub")["template"] = "L01"
     assert problems(data) == ["scrubs/scra_scrub: `template` does not belong on a integration step"]
 
 

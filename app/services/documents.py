@@ -63,6 +63,25 @@ async def generate_case_document(
     status: str = "draft",
 ) -> GeneratedDocument:
     parts = await template_set_for_case(db, case_id, template_key)
+    return await store_case_document(
+        db, settings, case_id=case_id, parts=parts, data=data, actor_type=actor_type,
+        actor_id=actor_id, status=status,
+    )  # fmt: skip
+
+
+async def store_case_document(
+    db: Database,
+    settings: Settings,
+    *,
+    case_id: UUID,
+    parts: TemplateSet,
+    data: dict[str, Any],
+    actor_type: str = "system",
+    actor_id: UUID | None = None,
+    status: str = "draft",
+) -> GeneratedDocument:
+    """Render `data` with exactly these versions, make the PDF, store it and record it."""
+    template_key = parts.template.key
     html = render_html(parts, data)  # strict: schema, applicability, placeholders
     pdf = await html_to_pdf(settings, html)
     storage_key, sha256 = await object_store(settings).put_bytes("documents", pdf)
