@@ -111,7 +111,7 @@ rules:
 
   # ------------------------------------------------------------ case lifecycle (workflow_definitions/)
   # Referenced by key from the workflow definition. Timings marked `needs_attorney_confirmation`
-  # come from the firm's 2023 collections lifecycle map (Levy & Associates) and must be confirmed
+  # come from the firm's 2023 collections lifecycle map and must be confirmed
   # against current law and client contracts before production use.
   - rule_key: lifecycle.approval.intake_review
     description: A flagged placement needs a reviewer's or attorney's review before work starts.
@@ -161,7 +161,7 @@ rules:
     enforcement_type: deadline_check
     parameters:
       max_age_days: 30
-      source: Collections lifecycle map (Levy & Associates, 2023), stage 03
+      source: Collections lifecycle map (2023), stage 03
       needs_attorney_confirmation: true
 
   - rule_key: lifecycle.suit.earliest_after_notice
@@ -172,5 +172,5 @@ rules:
       days: 45
       from_event: validation_notice.mailed
       deadline_type: suit_earliest_date
-      source: Collections lifecycle map (Levy & Associates, 2023), stage 06
+      source: Collections lifecycle map (2023), stage 06
       needs_attorney_confirmation: true
