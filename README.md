@@ -210,7 +210,7 @@ reachable and every referenced rule/agent/vendor exists.
 | integration | vendor call, idempotent (`integration_operations`) | DMDC SCRA, LexisNexis scrub, print & mail - **fakes only** |
 | agent | PydanticAI agent; outcome computed by code | Pre-demand Checklist Agent (cited, read-only tools) |
 | approval | durable wait for a person (Temporal Update, role-checked) | intake review, attorney pre-demand, litigious review, closing |
-| document | locked, versioned template → `documents` (encrypted file) | validation notice (**placeholder text** until the attorney-approved Reg F form) |
+| document | case data built from the database (no AI) → newest approved template → PDF → `documents` (encrypted file) | validation notice (L01, Reg F Model Form B-1); other templates: `make case-data-coverage` |
 | action | deterministic internal action | release a hold after an approved review |
 | wait | durable timer from a firm rule → `case_deadlines` | 45 days from notice mailed to suit eligibility |
 
@@ -387,7 +387,6 @@ rules/               firm rules to edit (YAML) -> `make load-rules`
 workflow_definitions/ case lifecycles to edit (YAML) -> `make load-workflows`
 agents/              agent prompts (YAML) -> `make load-agents`
 document_templates/  the firm's letter/court templates + client wording -> `make load-templates`
-templates/           old placeholder validation notice (replaced by L01 in the next step)
 docs/                V1.2 design inputs, canonical schema + decisions, test placement files
 migrations/          Alembic
 deploy/              Postgres init + Temporal schema/namespace scripts for compose

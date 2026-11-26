@@ -126,7 +126,7 @@ async def test_durable_intake_of_the_whole_file(env: dict[str, Any]) -> None:
             task_queue=task_queue,
         )
         assert result.placements == 159 and result.failed_placements == []
-        assert result.outcomes == {"ACCEPT": 140, "FLAG": 11, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
+        assert result.outcomes == {"ACCEPT": 139, "FLAG": 12, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
         assert score(await outcomes_by_case(env["name"], result.batch_id)) == []
 
         # Deterministic: the final run of the parent and a child both replay cleanly.
@@ -317,7 +317,6 @@ FIRST_STOP: dict[str, tuple[str, str | None] | None] = {
     "004273887": None, "000263641": None, "002087480": None, "001554433": None,
     # ACCEPT - straight to the attorney pre-demand review
     "004550699": ("awaiting_approval", "attorney_pre_demand_review"),
-    "003945353": ("awaiting_approval", "attorney_pre_demand_review"),
     "003480779": ("awaiting_approval", "attorney_pre_demand_review"),
     # HOLD - work continues (holds only block what the test file says), so also pre-demand review
     "004228115": ("awaiting_approval", "attorney_pre_demand_review"),  # SCRA: no default only
@@ -331,14 +330,24 @@ FIRST_STOP: dict[str, tuple[str, str | None] | None] = {
         for case in (
             "003848386", "001697483", "003870460", "004081987", "003643250", "000505617",
             "002561840", "000640639", "004589922", "001919532", "000160998",
+            "003945353",  # name may be cut off (owner decision D12)
         )
     },
 }  # fmt: skip
 
-# After every review is approved: does the validation notice go out? (test file: mail is fine
-# under cease-communication; a represented consumer is contacted through counsel only.)
-NOTICE_MAILED = {"004228115", "000508218", "002714842", "003848386", "004550699"}
-NOTICE_BLOCKED = {"001697483": "represented_by_attorney"}
+# After every review is approved, can the validation notice be built? Not from this SAMPLE file
+# (docs/case_data_decisions.md): consumers outside Ohio are refused (D7: the package is Ohio
+# only), and the Ohio case lacks the account number, original creditor and itemization figures a
+# full YGC file carries (D6). Each escalates at generate_notice naming why; nothing is mailed.
+# (The represented consumer is refused for its state before counsel would matter.)
+NOTICE_REFUSED = {
+    "004228115": "is not covered by this template package",  # NJ
+    "000508218": "is not covered by this template package",  # NY
+    "002714842": "is not covered by this template package",  # PA
+    "003848386": "is not covered by this template package",  # PA
+    "001697483": "is not covered by this template package",  # NJ, represented
+    "004550699": "account.creditor_at_itemization",  # OH: original creditor not in the file
+}
 
 
 async def test_the_22_client_test_cases_through_intake_and_lifecycle(
@@ -385,7 +394,7 @@ async def test_the_22_client_test_cases_through_intake_and_lifecycle(
             id=f"intake-test-{uuid4().hex}",
             task_queue=task_queue,
         )
-        assert result.outcomes == {"ACCEPT": 3, "FLAG": 11, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
+        assert result.outcomes == {"ACCEPT": 2, "FLAG": 12, "REJECT": 4, "ROUTE": 1, "HOLD": 3}
         assert score(await outcomes_by_case(env["name"], result.batch_id)) == []
 
         handles = {}
@@ -403,21 +412,16 @@ async def test_the_22_client_test_cases_through_intake_and_lifecycle(
         assert "deceased hold opened at intake" in (deceased.escalation_reason or "")
 
         # Approve every review on the notice path and see where each case ends up.
-        for case in sorted(NOTICE_MAILED | set(NOTICE_BLOCKED)):
+        for case, reason in sorted(NOTICE_REFUSED.items()):
             p = await settle(handles[case])
             if p.step == "intake_review":
                 p = await approve(handles[case], "intake_review", "reviewer@example.com")
             p = await approve(handles[case], "attorney_pre_demand_review", "attorney@example.com")
-            if case in NOTICE_MAILED:
-                assert (p.state, p.stage) == ("waiting", "pre_suit_collection"), (case, p)
-            else:
-                assert (p.state, p.step) == ("blocked", "mail_notice"), (case, p)
-                assert NOTICE_BLOCKED[case] in p.blocked_by[0]
-        mailed = await fetch(
-            env,
-            "SELECT c.case_number FROM communications m JOIN cases c ON c.id = m.case_id",
-        )
-        assert sorted(r["case_number"] for r in mailed) == sorted(f"NPF-{c}" for c in NOTICE_MAILED)
+            assert p.state == "escalated", (case, p)
+            assert "generate_notice: failed" in (p.escalation_reason or ""), (case, p)
+            assert reason in (p.escalation_reason or ""), (case, p)
+        mailed = await fetch(env, "SELECT 1 FROM communications")
+        assert mailed == []
 
         for handle in handles.values():
             await handle.terminate("test done")

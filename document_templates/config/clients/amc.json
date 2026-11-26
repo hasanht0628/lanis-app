@@ -4,6 +4,8 @@
   "phone": null, "hours": null, "payee": null, "payment_methods": null,
   "account_description": "accounts",
   "show_previous_account_number": false,
+  "account_number_display": {"last_digits": 4, "mask": "xxxx"},
+  "account_type_labels": {"credit_card": "credit card", "retail_card": "retail credit card", "personal_loan": "personal loan", "auto_deficiency": "auto loan deficiency"},
   "attorney_note": null,
   "letter_disclosures": [],
   "validation_notice_extra": [],

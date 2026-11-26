@@ -43,6 +43,10 @@ class Layout:
             filename_date_pattern=config.get("filename_date_pattern"),
         )
 
+    def width(self, group: str, name: str) -> int | None:
+        start, end = self.slices[group][name]
+        return None if end is None else end - start
+
     def cut(self, line: str, group: str, name: str) -> str:
         start, end = self.slices[group][name]
         return line[start:end] if end is not None else line[start:]
@@ -74,6 +78,7 @@ class ConsumerLine:
     phone: str
     ssn: str | None = field(repr=False)  # in memory only - never serialised
     dob: date | None = None
+    name_fills_field: bool = False  # the name uses every character of its field: maybe cut off
 
     @property
     def legal_name(self) -> str:
@@ -210,7 +215,9 @@ def parse_ygc(text: str, layout: Layout, *, filename: str | None = None) -> Pars
                 "officer_code": account.officer_code,
             }
         elif record_type == "02":
-            last, first, middle, suffix = parse_name(layout.cut(line, "02", "name"))
+            raw_name = layout.cut(line, "02", "name")
+            last, first, middle, suffix = parse_name(raw_name)
+            name_width = layout.width("02", "name")
             city, state = split_city_state(layout.cut(line, "02", "city_state"))
             ssn = layout.cut(line, "02", "ssn").strip() or None
             dob = parse_date(layout.cut(line, "02", "dob"))
@@ -227,6 +234,7 @@ def parse_ygc(text: str, layout: Layout, *, filename: str | None = None) -> Pars
                 phone=layout.cut(line, "02", "phone").strip(),
                 ssn=ssn,
                 dob=dob,
+                name_fills_field=name_width is not None and len(raw_name.rstrip()) >= name_width,
             )
             placement.consumers.append(consumer)
             parsed = {
@@ -238,6 +246,7 @@ def parse_ygc(text: str, layout: Layout, *, filename: str | None = None) -> Pars
                 "phone": consumer.phone,
                 "ssn_present": ssn is not None,  # plaintext SSN never goes into JSON
                 "dob": dob.isoformat() if dob else None,
+                "name_fills_field": consumer.name_fills_field,
             }
         else:
             note = NoteLine(
@@ -299,6 +308,7 @@ def placement_from_records(
                     phone=parsed["phone"],
                     ssn=ssn_for(parsed),
                     dob=date.fromisoformat(parsed["dob"]) if parsed.get("dob") else None,
+                    name_fills_field=bool(parsed.get("name_fills_field", False)),
                 )
             )
         else:

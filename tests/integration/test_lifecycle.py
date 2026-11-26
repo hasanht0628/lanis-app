@@ -37,6 +37,7 @@ from app.lifecycle.repository import (
 )
 from app.orchestration.registry import WORKFLOWS, bound_activities
 from app.orchestration.worker import build_worker
+from app.rules.repository import read_rule_file, sync_rules
 from app.services.approvals import submit_decision
 from app.storage import object_store
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow
@@ -49,6 +50,7 @@ from app.workflows.contracts.lifecycle import (
 )
 from tests.support.fake_checklist import fake_checklist_model
 from tests.support.firm_config import load_firm_config
+from tests.support.intake_fixtures import RULES_FILE
 from tests.support.scratch_db import (
     ScratchDatabases,
     app_dsn,
@@ -61,8 +63,8 @@ from tests.unit.test_rules_and_pii import key as new_pii_key
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture(scope="module")
-async def temporal() -> AsyncIterator[WorkflowEnvironment]:
+@pytest.fixture  # one per test: each test's skipped waits (45 days...) must not move the clock
+async def temporal() -> AsyncIterator[WorkflowEnvironment]:  # of the next (letter dates use it)
     env = await WorkflowEnvironment.start_time_skipping(plugins=[PydanticAIPlugin()])
     try:
         yield env
@@ -229,9 +231,11 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
 
     result = await handle.result()  # the 45-day pre-suit wait is skipped by the test server
     assert result.ending == "ready_for_suit_review"
-    assert [s for s, _ in await steps(env, target)][-5:] == [
-        "attorney_pre_demand_review", "pre_print", "generate_notice", "mail_notice",
-        "wait_suit_eligibility",
+    assert (await steps(env, target))[-6:] == [
+        ("attorney_pre_demand_review", "approved"), ("pre_print", "pass"),
+        ("generate_notice", "generated"),
+        ("approve_notice", "not_required"),  # L01 is approved_once: covered by the sign-off
+        ("mail_notice", "mailed"), ("wait_suit_eligibility", "elapsed"),
     ]  # fmt: skip
 
     case = (await fetch(env, "SELECT * FROM cases WHERE id = $1", target))[0]
@@ -251,14 +255,34 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
     ]  # fmt: skip
     assert {o["status"] for o in ops} == {"succeeded"}
 
+    # The validation notice: L01 built from the case data, PDF, stored encrypted, approved via
+    # the attorney pre-demand review (D14), then final once mailed.
     [document] = await fetch(env, "SELECT * FROM documents WHERE case_id = $1", target)
     assert (document["document_type"], document["status"], document["source_type"]) == (
-        "validation_notice", "final", "template:validation_notice@v1",
+        "L01", "final", "template:L01@v1",
     )  # fmt: skip
-    text = await object_store(env["settings"]).get_text(document["storage_key"])
-    assert "Jordan Testcase" in text and "PLACEHOLDER TEMPLATE" in text
+    assert document["mime_type"] == "application/pdf"
+    pdf = await object_store(env["settings"]).get_bytes(document["storage_key"])
+    assert pdf.startswith(b"%PDF")
     raw = (env["settings"].storage_dir / document["storage_key"]).read_bytes()
-    assert b"Jordan" not in raw  # stored encrypted
+    assert not raw.startswith(b"%PDF")  # stored encrypted
+    uses = await fetch(
+        env, "SELECT count(*) FROM document_template_uses WHERE document_id = $1", document["id"]
+    )
+    assert uses[0][0] == 5  # template, firm, state, client, schema
+    [generated] = await fetch(
+        env,
+        "SELECT payload FROM case_events WHERE case_id = $1 AND event_type = 'document.generated'",
+        target,
+    )
+    payload = json.loads(generated["payload"])
+    assert payload["approval_id"] == str(approval["id"])  # linked to the pre-demand sign-off
+    assert payload["sha256"] == document["sha256"] and payload["letter_date"]
+    assert payload["rules"] == [
+        "documents.jurisdiction_timezone@v1",
+        "lifecycle.validation.itemization@v1",
+        "lifecycle.validation.period_end@v1",
+    ]
 
     [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
     assert (mail["channel"], mail["direction"], mail["status"]) == ("mail", "outbound", "sent")
@@ -342,7 +366,149 @@ async def test_a_fraud_report_blocks_the_notice_until_an_attorney_releases_it(
     result = await handle.result()
     assert result.ending == "ready_for_suit_review"
     assert len(await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target)) == 1
+    # Built as of when the gate let it run (after the release), so it was mailed first time.
+    assert len(await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target)) == 1
     await replay(env["client"], handle.id)
+
+
+async def test_a_represented_consumer_gets_no_notice_until_counsel_is_stored(
+    env: dict[str, Any],
+) -> None:
+    """The represented hold restricts contacting the consumer; the notice itself is refused by
+    the case data builder because counsel's details are not stored yet (decision O8)."""
+    handle, target = await start(env, "SYN-00002")
+    progress = await until(handle, at_approval("attorney_pre_demand_review"))
+    await handle.execute_update(
+        CaseLifecycleWorkflow.report_event,
+        ReportEventInput(
+            event_type="attorney_representation",
+            reported_by_user_id=await user(env, "operator@example.com"),
+        ),
+    )
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    progress = await until(handle, lambda p: p.state == "escalated")
+    reason = progress.escalation_reason or ""
+    assert "generate_notice: failed" in reason and "represented by an attorney" in reason
+    assert await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target) == []
+    assert await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target) == []
+    await handle.terminate("test done")
+
+
+# ---------------------------------------------------------------- document approvals (piece 6)
+
+
+async def l01_needs_attorney_review(env: dict[str, Any]) -> None:
+    """The test-only switch: a changed rule version makes L01 attorney_review (production
+    rules: approved_once). Exactly what an edited rules file + `make load-rules` would do."""
+    specs = read_rule_file(RULES_FILE)
+    for spec in specs:
+        if spec["rule_key"] == "documents.approval.classes":
+            spec["parameters"]["by_template"]["L01"] = "attorney_review"
+    async with env["db"].session() as session:
+        await sync_rules(session, specs, source="test switch")
+        await session.commit()
+
+
+async def at_notice_approval(env: dict[str, Any]) -> tuple[Any, UUID, LifecycleProgress]:
+    await l01_needs_attorney_review(env)
+    handle, target = await start(env, "SYN-00002")
+    progress = await until(handle, at_approval("attorney_pre_demand_review"))
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    return handle, target, await until(handle, at_approval("approve_notice"))
+
+
+async def documents_of(env: dict[str, Any], target: UUID) -> list[asyncpg.Record]:
+    return await fetch(env, "SELECT * FROM documents WHERE case_id = $1 ORDER BY version", target)
+
+
+async def test_an_attorney_review_notice_is_drafted_approved_then_mailed(
+    env: dict[str, Any],
+) -> None:
+    handle, target, progress = await at_notice_approval(env)
+    [draft] = await documents_of(env, target)
+    assert (draft["status"], draft["version"]) == ("review", 1)
+    [approval] = await fetch(
+        env, "SELECT * FROM approvals WHERE id = $1", progress.pending_approval_id
+    )
+    assert (approval["target_type"], approval["approval_type"], approval["status"]) == (
+        "document", "attorney_review", "pending",
+    )  # fmt: skip
+    assert approval["target_document_id"] == draft["id"]
+    assert approval["target_hash"] == draft["sha256"]  # pinned to the exact PDF
+
+    # A reviewer is not an attorney: refused (rule roles; the trigger agrees).
+    with pytest.raises(PermanentBusinessError):
+        await decide(env, progress.pending_approval_id, "reviewer@example.com", "approve")
+    # A changed PDF: the approval no longer counts.
+    await fetch(env, "UPDATE documents SET sha256 = repeat('0', 64) WHERE id = $1", draft["id"])
+    with pytest.raises(PermanentBusinessError):
+        await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    await fetch(env, "UPDATE documents SET sha256 = $1 WHERE id = $2", draft["sha256"], draft["id"])
+
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    result = await handle.result()
+    assert result.ending == "ready_for_suit_review"
+    [mailed] = await documents_of(env, target)
+    assert mailed["status"] == "final"
+    [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
+    assert list(mail["attachment_document_ids"]) == [draft["id"]]
+    [decided] = await fetch(
+        env, "SELECT payload FROM case_events WHERE case_id = $1 AND event_type = "
+        "'approval.approved' AND correlation_id = $2", target, approval["id"],
+    )  # fmt: skip
+    assert json.loads(decided["payload"])["sha256"] == draft["sha256"]
+    await replay(env["client"], handle.id)
+
+
+async def test_changes_requested_escalates_then_a_rebuild_is_a_new_version(
+    env: dict[str, Any],
+) -> None:
+    handle, target, progress = await at_notice_approval(env)
+    await decide(
+        env, progress.pending_approval_id, "attorney@example.com", "request_changes",
+        notes="Balance looks wrong.",
+    )  # fmt: skip
+    progress = await until(handle, lambda p: p.state == "escalated")
+    assert "approve_notice: changes_requested" in (progress.escalation_reason or "")
+    [first] = await documents_of(env, target)
+    assert first["status"] == "draft"
+
+    # Someone fixes the data, then resumes at the generate step (D24).
+    await handle.execute_update(
+        CaseLifecycleWorkflow.resume,
+        ResumeInput(target="step:generate_notice", user_id=await user(env, "attorney@example.com")),
+    )
+    progress = await until(handle, at_approval("approve_notice"))
+    old, new = await documents_of(env, target)
+    assert (old["id"], old["status"]) == (first["id"], "archived")
+    assert (new["version"], new["status"]) == (2, "review")
+    assert new["document_family_id"] == old["id"]  # same family, next version
+    [superseded] = await fetch(
+        env, "SELECT payload FROM case_events WHERE case_id = $1 "
+        "AND event_type = 'document.superseded'", target,
+    )  # fmt: skip
+    assert json.loads(superseded["payload"])["replaced_by"] == str(new["id"])
+    [pending] = await fetch(
+        env, "SELECT * FROM approvals WHERE id = $1", progress.pending_approval_id
+    )
+    assert (pending["target_document_id"], pending["target_hash"]) == (new["id"], new["sha256"])
+
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
+    assert (await handle.result()).ending == "ready_for_suit_review"
+    [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
+    assert list(mail["attachment_document_ids"]) == [new["id"]]  # the approved version only
+    await replay(env["client"], handle.id)
+
+
+async def test_a_rejected_notice_escalates_and_is_archived(env: dict[str, Any]) -> None:
+    handle, target, progress = await at_notice_approval(env)
+    await decide(env, progress.pending_approval_id, "attorney@example.com", "reject")
+    progress = await until(handle, lambda p: p.state == "escalated")
+    assert "approve_notice: rejected" in (progress.escalation_reason or "")
+    [document] = await documents_of(env, target)
+    assert document["status"] == "archived"
+    assert await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target) == []
+    await handle.terminate("test done")
 
 
 async def test_changes_requested_reruns_the_checklist_then_rejection_closes(

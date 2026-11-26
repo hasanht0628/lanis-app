@@ -5,7 +5,7 @@ how the code is organised, and how the database, Temporal, PydanticAI, intake an
 engine fit together. The walkthrough of a case is in
 [docs/collections_lifecycle.md](docs/collections_lifecycle.md); setup is in [README.md](README.md);
 every schema decision is in [docs/schema_decisions_v1_2.md](docs/schema_decisions_v1_2.md).
-Last updated: 2026-11-16.
+Last updated: 2026-11-25.
 
 ---
 
@@ -63,7 +63,9 @@ app/
   auth/                  sign-in: tokens.py (dev HS256 / OIDC JWKS), principal.py, permissions.py
   queries/               read models for the staff UI (approvals, cases, agents, attention, documents)
   documents/             document templates: library.py (read the package), validation.py,
-                         render.py (sandboxed Jinja2 -> HTML), pdf.py (Gotenberg), repository.py
+                         render.py (sandboxed Jinja2 -> HTML), pdf.py (Gotenberg), repository.py,
+                         fields.py (fields a template reads, from its source), case_data.py
+                         (case data builder: database -> schema-shaped data, no AI)
   services/              intake.py, lifecycle.py, lifecycle_steps.py, approvals.py, documents.py,
                          user_roles.py
   activities/            Temporal activities: thin wrappers over services (intake, lifecycle, hello)
@@ -78,9 +80,10 @@ workflow_definitions/*.yaml             case lifecycles
 web/                                    staff web app (React, Vite, TS) - structure in web/README.md
 document_templates/                     the firm's 56 letter/court templates (Jinja2 HTML), client wording,
                                         Ohio constants, case-data JSON Schema, samples, preview PDFs
-templates/<name>/v<n>.txt               OLD placeholder notice used by the lifecycle until step B
 migrations/versions/                    Alembic (3 revisions)
 docs/                                   canonical SQL, decisions, V1.2 design guides, lifecycle guide,
+                                        case_data_field_map.md (every template field -> source),
+                                        case_data_decisions.md (owner decisions D1-D16, open O1-O11),
                                         docs/case file/ = client test file + layout + 22 test cases
 scripts/                                setup/services/reset (bash), seed, load_*, intake, lifecycle,
                                         approvals, smoke_test
@@ -98,10 +101,13 @@ deploy/                                 Postgres init + Temporal dynamic config 
 * Data: `make migrate | seed | load-rules | load-agents | load-workflows`;
   `make load-templates by=<attorney email>`; `make reset-db`.
 * Templates: `make render-template id=L01 [client=bank_of_america] [scenario=attorney_copy,boa]`
-  (preview PDF with the synthetic sample case, written to `.data/rendered/`).
+  (preview PDF with the synthetic sample case, written to `.data/rendered/`);
+  `make case-data-coverage [case=SYN-00002]` (which templates the builder can build, what blocks
+  the rest; with `case=` it tries each template against that case's data).
 * Intake: `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc" [lifecycle=true]`.
 * Lifecycle: `make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]`, `make case-status`,
-  `make approvals`, `make decide ...`, `make case-event ...`, `make release-hold ...`, `make resume ...`.
+  `make approvals`, `make doc-approvals`, `make doc-show document=<id> [by=<email>]`,
+  `make decide ...`, `make case-event ...`, `make release-hold ...`, `make resume ...`.
 * Quality: `make test` (unit + workflow, no Docker), `make test-integration` (needs `make up`),
   `make test-live` (real Claude, costs money), `make eval-intake` (22-case scorecard, real Claude),
   `make lint` / `make fmt` (ruff, line length 100).
@@ -263,7 +269,12 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   client's own calculation (both `needs_attorney_confirmation`); suit minimum $250 is a
   **placeholder**; FL is outside the footprint.
 * Truth for intake: the 22 test cases; `tests/support/intake_expectations.py` maps each to its
-  reason code. Offline scorecard in tests; `make eval-intake` with real Claude (22/22 last run).
+  reason code. Offline scorecard in tests; `make eval-intake` with real Claude (22/22 on
+  2026-11-25, including the owner override below).
+* **Owner override of the test file:** 003945353 (name fills the 43-character field) is FLAG
+  `name_may_be_truncated`, not ACCEPT (decision D12; `OWNER_OVERRIDES` in
+  `tests/support/intake_expectations.py`). The data check uses `Layout.width("02", "name")` and
+  stores `parsed_data.name_fills_field` on the 02 record; the case data builder refuses the name too.
 
 ## 10. The lifecycle engine
 
@@ -276,8 +287,14 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * **Catalog** (`app/lifecycle/catalog.py`): the building blocks and the outcomes each can return.
   Checks: `intake_outcome`, `scrub_freshness`, `pre_print`. Integrations: `dmdc/scra_check`,
   `lexisnexis/consumer_scrub`, `print_vendor/mail_letter`. Agent: `pre_demand_checklist`. Action:
-  `release_hold`. Template: `validation_notice` v1. Plus approval and wait. `failed` = system
-  failure (escalates unless mapped).
+  `release_hold`. Templates: `L01` (keys of the template package). Plus approval, wait and
+  `document_approval` (outcomes approved / not_required / changes_requested / rejected).
+  `court_efile/file_document` is a stub (fake files instantly). `DOCUMENT_RELEASE_OPERATIONS`
+  (mail_letter, file_document) must come after a document_approval step for their
+  `params.document_step` (load refuses the definition otherwise).
+  `failed` = system failure (escalates unless mapped). `print_vendor/mail_letter` also returns
+  `letter_date_passed` (the letter is mailed only on its letter date; the definition sends it
+  back to `generate_notice`).
 * **Validation** before loading: every possible outcome mapped, no impossible outcomes, every
   target / rule / block / hold type exists, every step reachable, roles valid, closing endings
   have a reason.
@@ -292,6 +309,9 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
     `submit_decision`; a routing hold withdraws it.
   * wait: `open_deadline` (rule: days after the latest `from_event`) → timer → `complete_deadline`.
   * agent: `prepare_agent` → durable agent run → `record_agent_result` (outcome by code).
+  * document_approval: `request_document_approval` (class from rules: approved_once ->
+    not_required; else an `approvals` row pinned to the PDF sha256, document -> review), then
+    the same durable wait (`_await_decision`).
   * check / integration / document / action: one activity each.
 * **Holds at any time:** `report_event` opens the event's hold; one with `on_open` interrupts the
   current step (approval withdrawn, timer stopped) and routes the case. `release_hold` checks the
@@ -300,14 +320,39 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `stage:` / `step:` / `end:`.
 * **Approvals** (`app/services/approvals.py`): `record_decision` (role from the step's rule +
   DB trigger), `submit_decision` (finds the workflow via the plan, sends the Update),
-  `list_pending`.
+  `list_pending`. Document approvals target the document, so the waiting task is found via
+  `agent_tasks.result_refs.approval_id` (`document_approvals.approval_task`).
+* **Document approvals** (`app/services/document_approvals.py`, plan + class table in
+  `docs/document_approvals.md`, decisions D17-D29): classes approved_once (L01 only),
+  staff_send (reviewer/attorney), attorney_review, attorney_signs as rules `documents.approval.*`
+  (never the manifest text). Status draft -> review -> approved -> final; changes_requested ->
+  draft, rejected / superseded -> archived (+ `document.superseded`). A decision is recorded only
+  while the document and its stored file still match the approval's sha256, and moves the
+  document's status in the same transaction. `require_releasable` (D28) runs in every mail /
+  file call. Operators cannot approve (trigger). Test switch: a changed `documents.approval.classes`
+  rule version (L01 -> attorney_review), synced in the test.
 * **Fake vendors** return "clear"/"mailed" unless `accounts.extra_data.fake_vendor` says otherwise;
-  refused outside local/test. Documents: locked template, values filled from the case, stored
-  encrypted; the template text is a **placeholder** until the attorney-approved Reg F form exists.
+  refused outside local/test.
+* **Validation notice** (`generate_notice`, `lifecycle_steps.generate_document`): `build_case_data`
+  as of when the gate let the step run (`StepInput.as_of` = `workflow.now()`; older histories fall back to the task's `created_at`) -> `generate_case_document(L01)` -> PDF, encrypted, sha256,
+  `document_template_uses`; status `approved` (L01 only, decision D14), linked to the approved
+  pre-demand review (status from the class rule: approved_once -> approved, else draft; a rebuild
+  of the step's earlier not-final document becomes its next version) (`approval_id`, `letter_date`, rules used on the `document.generated` event and
+  the step's `result_refs`). Missing data -> `CaseDataError` (fields + reasons, no values) ->
+  escalated. One document per step task (advisory lock + re-check in `generate_case_document`).
+  Older definition versions' name `validation_notice` maps to L01; plans pinned to those versions
+  have no mapping for `letter_date_passed`, so a late mailing escalates instead of regenerating. The placeholder
+  `templates/` directory is gone.
 * **Firm rules used by the lifecycle** (`lifecycle.*`): approval rules (intake_review,
   pre_demand, litigious_review, closing_review), `lifecycle.signoff.send_validation_notice`,
   `lifecycle.scrub.scra_max_age_pre_demand` (30 days), `lifecycle.suit.earliest_after_notice`
   (45 days, calendar days, UTC). Timings are from the firm's 2023 map: need attorney confirmation.
+  Document rules (owner decisions 2026-11-25, need attorney confirmation):
+  `documents.jurisdiction_timezone` (OH only), `lifecycle.validation.itemization` (charge-off
+  date, client-reported figures, fail if not reported, must reconcile),
+  `lifecycle.validation.period_end` (+5 business days +30, holiday lists per year).
+  Document approval rules (owner 2026-11-26): `documents.approval.classes` (all 56 templates),
+  `.approved_once` (covered_by), `.staff_send`, `.attorney_review`, `.attorney_signs`.
 
 ## 11. Document templates (app/documents, document_templates/, revision 9)
 
@@ -337,8 +382,21 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   case's client (`clients.config.document_settings`, default `default`) -> HTML -> PDF -> encrypted
   store -> `documents` (application/pdf, `source_type template:L01@v3`, sha256 of the PDF) +
   `document_template_uses` + `document.generated` event. No transaction is held during the PDF call.
-* **Not yet:** building the case data from the database (step B - the lifecycle's validation
-  notice still uses the old placeholder), e-signature (SignWell, planned).
+* **Case data builder** (`case_data.py`, field map in `docs/case_data_field_map.md`):
+  `load_case_facts` (all DB reads) -> `CaseFacts` -> `build_from_facts` (pure; unit-tested
+  without a DB). Builds only the fields the template reads (`fields.template_fields`, from the
+  template source - the manifest's `fields` lists are wrong in places, O3). Formats: `$4,662.07`,
+  `November 16, 2026` in the case's time zone, names as stored (no title-casing). `as_of` is
+  required (never the clock); rules are those in force at `as_of`; the PDF dates are stamped with
+  `as_of` (`pdf.stamp_pdf_dates`), so same data -> same bytes. Refuses: consumers outside the
+  package's state (D7), represented consumers (counsel not stored, O8), possibly cut-off names.
+  Sources it expects (existing columns, no schema change): `accounts.extra_data.itemization
+  {amount, interest, fees, payments, as_of, source}`, `.original_creditor {name, address,
+  account_last_digits}`, `.chain_of_title`, `.previous_account_last_digits`; client settings
+  `account_number_display {last_digits, mask}` and `account_type_labels`. Nothing writes the
+  `extra_data` facts except the seed yet: the real YGC layout is open (O1), so NPF sample cases
+  are refused naming the fields. **Only L01 is buildable today** (`make case-data-coverage`).
+* **Not yet:** case data for the other 55 templates, e-signature (SignWell, planned).
 * **Content issues in the package** (not code): LVNV privacy notice is an `[Insert ...]`
   placeholder (L01 for LVNV is refused); "N.A.." double period wherever a sentence ends with a
   creditor name ending in "N.A." (11 previews show it).
@@ -378,7 +436,11 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   ready-for-suit with replay, bankruptcy, fraud hold blocking the notice, changes-requested,
   litigious, sign-off cannot be skipped, version pinning, data minimisation); the 22 client test
   cases through intake + lifecycle; document templates (versions, DB immutability, all 62 previews
-  reproduced through Gotenberg, case document + versions recorded); live checklist; live intake eval.
+  reproduced through Gotenberg, case document + versions recorded); case data builder (unit:
+  formatters, every missing field named, unsupported sections, attorney_reviewed, refusals;
+  integration: seed cases + accepted NPF cases -> L01, schema-valid, same PDF bytes twice, mail
+  date check); live checklist; live intake eval. `load_firm_config` also loads the template
+  package (lifecycle tests generate real PDFs, so they need Gotenberg).
 
 ## 13. Gotchas and current state
 
@@ -388,10 +450,16 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * Every YAML change needs its loader (`load-rules`, `load-agents`, `load-workflows`,
   `load-templates`); load rules before workflows (definitions are validated against rules in force).
 * Integration tests need Gotenberg too (`make up` starts it).
+* The builder uses rules in force at `as_of`: a test that builds "as of" a fixed past moment must
+  date the rules back (`tests/integration/test_case_data.py` does).
+* Dev DBs seeded before 2026-11-25 lack the synthetic itemization / original-creditor facts and
+  the new rules + templates: `make reset-db` (or `make load-rules load-workflows` +
+  `make load-templates by=attorney@example.com` and re-seed) before generating notices.
 * `make setup`/`reset-db` load everything in the right order.
 * Not built: real vendors, browser SSO sign-in (API side is OIDC-ready), Langfuse
   (Phase 6), Bedrock, stages 05 collection - 11, probate/estate handling, sending to counsel,
   mail sorting / ingestion, client/consumer memory layer (approved, schema change OK, timing
   open), Temporal codec server for the UI, non-owner DB role in production.
+* Open decisions for documents: `docs/case_data_decisions.md` (O1-O11).
 * Open owner questions: separate hold types for an old unverified dispute (test file: blocks suit
   only) vs a dispute received after the notice (map: stop collection).

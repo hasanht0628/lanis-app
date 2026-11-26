@@ -66,6 +66,13 @@ def check_placement(placement: Placement, layout: Layout) -> list[Finding]:
         missing = [n for n, v in (("SSN", consumer.ssn), ("date of birth", consumer.dob)) if not v]
         if missing:
             flag("identity_data_missing", f"Missing {' and '.join(missing)}.", [consumer.line])
+        if consumer.name_fills_field:  # owner decision D12 (docs/case_data_decisions.md)
+            flag(
+                "name_may_be_truncated",
+                f"The name fills all {layout.width('02', 'name')} characters of the file's name "
+                "field and may be cut off; confirm the full legal name.",
+                [consumer.line],
+            )
         if _PO_BOX.match(consumer.address):
             flag(
                 "po_box_only",

@@ -1,0 +1,841 @@
+"""Build the case data a template needs, from the database, deterministically. No AI.
+
+    build_case_data(db, case_id, template_key, as_of=...) -> BuiltCaseData(data, parts, ...)
+
+Two halves, so the mapping can be tested without a database:
+
+* `load_case_facts` (async, the only database reads) collects raw facts into `CaseFacts`.
+* `build_from_facts` (pure) turns facts into the case-data shape of
+  `document_templates/schema/case.schema.json`: amounts as "$4,662.07", dates as
+  "November 16, 2026" in the case's jurisdiction time zone.
+
+Only the fields the template actually reads are built (`fields.template_fields`, owner decision
+D8). Every field either has a value, a stated "not applicable" value ('' / false / []), or is
+reported as a problem: the build fails naming EVERY missing field at once, never a value.
+A section with no builder yet fails with "section <name> not supported yet".
+
+Legal values come only from firm rules (`policy_rules`, rules in force at `as_of`):
+`documents.jurisdiction_timezone`, `lifecycle.validation.itemization`,
+`lifecycle.validation.period_end`. See docs/case_data_field_map.md and
+docs/case_data_decisions.md for where each field comes from and why.
+
+Same facts + same `as_of` -> same data, every time: nothing here reads the clock.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from functools import cached_property
+from itertools import pairwise
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import select
+
+from app.core.errors import ConfigurationError, NotFoundError, PermanentBusinessError
+from app.db.models import (
+    Account,
+    AccountTransaction,
+    AgentPlan,
+    AgentTask,
+    Approval,
+    Case,
+    CaseHold,
+    Client,
+    ComplianceCheck,
+    Consumer,
+    IntakeRecord,
+    Lawsuit,
+)
+from app.db.session import Database
+from app.documents.fields import template_fields
+from app.documents.render import TemplateSet
+from app.documents.repository import client_document_settings, current_template_set
+from app.rules.repository import load_rule_set
+
+TIMEZONE_RULE = "documents.jurisdiction_timezone"
+ITEMIZATION_RULE = "lifecycle.validation.itemization"
+PERIOD_END_RULE = "lifecycle.validation.period_end"
+RULE_KEYS = (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE)
+PRE_DEMAND_APPROVAL_RULE = "lifecycle.approval.pre_demand"
+REPRESENTED_HOLD = "represented_by_attorney"
+SCRA_CHECK = "scrub.scra"
+OWNERSHIP = {"original_creditor": "original", "debt_buyer": "debt_buyer"}
+MILITARY_STATUS = {"clear": "not on active duty"}
+INVOICE_CLIENT_SETTINGS = {"amc"}
+# account_transactions types that move the itemization buckets (D2)
+ACTIVITY_BUCKET = {
+    "interest": "interest",
+    "fee": "fees",
+    "payment": "payments",
+    "credit": "payments",
+}
+CENT = Decimal("0.01")
+
+
+class CaseDataError(PermanentBusinessError):
+    """The case data cannot be built. `problems` name fields and reasons, never values."""
+
+    def __init__(self, template_key: str, case_number: str, problems: list[str]) -> None:
+        self.template_key = template_key
+        self.problems = problems
+        super().__init__(
+            f"{template_key} for case {case_number}: {len(problems)} field(s) cannot be built:\n"
+            + "\n".join(f"  - {p}" for p in problems)
+        )
+
+
+class Missing(Exception):
+    """One field has no value (the message is the reason; never contains the data)."""
+
+
+class NotSupported(Missing):
+    """The builder does not supply this field or section yet."""
+
+
+# ---------------------------------------------------------------- formatters
+
+
+def money(value: Decimal | str | None, what: str = "amount") -> str:
+    """$4,662.07 - two decimals, thousands separators, half-up to the cent. Negative fails."""
+    if value is None or value == "":
+        raise Missing(f"{what} is not stored")
+    try:
+        amount = Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        raise Missing(f"{what} is not a number") from None
+    if amount < 0:
+        raise Missing(f"{what} is negative")
+    return f"${amount:,.2f}"
+
+
+def long_date(value: date | None, what: str = "date") -> str:
+    """November 16, 2026."""
+    if value is None:
+        raise Missing(f"{what} is not stored")
+    return f"{value:%B} {value.day}, {value.year}"
+
+
+def local_date(moment: datetime, zone: str) -> date:
+    """The calendar date of a moment in a time zone (never UTC by accident)."""
+    if moment.tzinfo is None:
+        raise ConfigurationError("timestamps must be timezone-aware")
+    return moment.astimezone(ZoneInfo(zone)).date()
+
+
+def city_state_zip(city: str | None, state: str | None, zip_code: str | None) -> str:
+    """Dayton, OH 45402 (or 45402-1234)."""
+    if not city or not state or not zip_code:
+        raise Missing("city, state or ZIP is not stored")
+    digits = "".join(ch for ch in zip_code if ch.isdigit())
+    if len(digits) == 5:
+        formatted = digits
+    elif len(digits) == 9:
+        formatted = f"{digits[:5]}-{digits[5:]}"
+    else:
+        raise Missing("ZIP is not 5 or 9 digits")
+    return f"{city}, {state} {formatted}"
+
+
+def name_text(value: str | None, what: str = "name") -> str:
+    """Names print exactly as stored, whitespace collapsed, no case change (D12)."""
+    text = " ".join((value or "").split())
+    if not text:
+        raise Missing(f"{what} is not stored")
+    return text
+
+
+def add_business_days(start: date, days: int, holidays: set[date]) -> date:
+    current, counted = start, 0
+    while counted < days:
+        current += timedelta(days=1)
+        if current.weekday() < 5 and current not in holidays:
+            counted += 1
+    return current
+
+
+# ---------------------------------------------------------------- facts (database -> raw values)
+
+
+@dataclass(frozen=True)
+class Address:
+    line1: str | None
+    line2: str | None
+    city: str | None
+    state: str | None
+    zip: str | None
+
+
+@dataclass(frozen=True)
+class Transaction:
+    kind: str
+    amount: Decimal
+    effective_date: date
+
+
+@dataclass(frozen=True)
+class RuleFacts:
+    ref: str  # e.g. lifecycle.validation.period_end@v1
+    parameters: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class CaseFacts:
+    template_key: str
+    template_state: str | None  # the package's jurisdiction, e.g. OH
+    client_settings_id: str
+    client_settings: Mapping[str, Any]
+    case_number: str
+    client_type: str
+    consumer_name: str | None
+    consumer_name_may_be_truncated: bool
+    addresses: tuple[Address, ...]
+    external_account_id: str | None
+    product_code: str | None
+    creditor_name: str | None
+    charge_off_date: date | None
+    current_balance: Decimal | None
+    account_extra: Mapping[str, Any]
+    transactions: tuple[Transaction, ...]
+    represented_by_attorney: bool
+    pre_demand_approval_id: UUID | None
+    has_lawsuit: bool
+    scra_result: str | None
+    scra_completed_at: datetime | None
+    rules: Mapping[str, RuleFacts]
+    as_of: datetime
+
+
+@dataclass(frozen=True)
+class BuiltCaseData:
+    data: dict[str, Any]
+    parts: TemplateSet
+    rules_used: list[str]  # rule refs the values came from
+    approval_id: UUID | None  # the approved attorney pre-demand review, if any
+    letter_date: date | None  # the date printed on a letter (local), if the template has one
+
+
+async def build_case_data(
+    db: Database,
+    case_id: UUID,
+    template_key: str,
+    *,
+    as_of: datetime,
+    plan_id: UUID | None = None,
+) -> BuiltCaseData:
+    """Facts from the database -> case data for `template_key`, as of `as_of` (D9)."""
+    async with db.session() as session:
+        case = await session.get(Case, case_id)
+        if case is None:
+            raise NotFoundError(f"Case {case_id} not found")
+        client = await session.get(Client, case.client_id)
+        assert client is not None
+        parts = await current_template_set(session, template_key, client_document_settings(client))
+        facts = await load_case_facts(session, case, client, parts, as_of=as_of, plan_id=plan_id)
+    data, rules_used, letter = build_from_facts(facts, template_fields(parts.template))
+    return BuiltCaseData(data, parts, rules_used, facts.pre_demand_approval_id, letter)
+
+
+async def load_case_facts(
+    session: Any,
+    case: Case,
+    client: Client,
+    parts: TemplateSet,
+    *,
+    as_of: datetime,
+    plan_id: UUID | None = None,
+) -> CaseFacts:
+    """Every database read the builder needs, as raw facts (no formatting, no decisions)."""
+    if as_of.tzinfo is None:
+        raise ConfigurationError("as_of must be timezone-aware")
+    account = await session.get(Account, case.account_id)
+    assert account is not None
+    consumer = await session.get(Consumer, account.consumer_id)
+    assert consumer is not None
+    addresses = tuple(
+        Address(a.get("line1"), a.get("line2"), a.get("city"), a.get("state"), a.get("zip"))
+        for a in (consumer.contact_data or {}).get("addresses") or []
+        if isinstance(a, dict)
+    )
+    consumer_record = await session.scalar(
+        select(IntakeRecord)
+        .where(IntakeRecord.matched_case_id == case.id, IntakeRecord.record_type == "02")
+        .order_by(IntakeRecord.created_at.desc(), IntakeRecord.line_number.desc())
+        .limit(1)
+    )
+    transactions = tuple(
+        Transaction(t.transaction_type, t.amount, t.effective_date)
+        for t in await session.scalars(
+            select(AccountTransaction)
+            .where(AccountTransaction.account_id == account.id)
+            .order_by(AccountTransaction.effective_date, AccountTransaction.id)
+        )
+    )
+    represented = await session.scalar(
+        select(CaseHold.id).where(
+            CaseHold.case_id == case.id,
+            CaseHold.status == "active",
+            CaseHold.hold_type == REPRESENTED_HOLD,
+        )
+    )
+    if plan_id is None:
+        plan_id = await session.scalar(
+            select(AgentPlan.id)
+            .where(AgentPlan.case_id == case.id)
+            .order_by(AgentPlan.created_at.desc())
+            .limit(1)
+        )
+    approval_id = None
+    if plan_id is not None:  # same query as the sign-off gate (services/lifecycle.can_act)
+        approval_id = await session.scalar(
+            select(Approval.id)
+            .join(AgentTask, AgentTask.id == Approval.target_id)
+            .where(
+                Approval.case_id == case.id,
+                Approval.status == "approved",
+                AgentTask.plan_id == plan_id,
+                AgentTask.result_refs["approval_rule"].astext == PRE_DEMAND_APPROVAL_RULE,
+            )
+            .order_by(Approval.decided_at.desc())
+            .limit(1)
+        )
+    has_lawsuit = await session.scalar(select(Lawsuit.id).where(Lawsuit.case_id == case.id))
+    scra = await session.scalar(
+        select(ComplianceCheck)
+        .where(
+            ComplianceCheck.case_id == case.id,
+            ComplianceCheck.check_type == SCRA_CHECK,
+            ComplianceCheck.status == "completed",
+        )
+        .order_by(ComplianceCheck.completed_at.desc())
+        .limit(1)
+    )
+    rule_set = await load_rule_set(session, at=as_of)
+    rules = {
+        key: RuleFacts(rule.ref, rule.parameters)
+        for key in RULE_KEYS
+        if (rule := rule_set.get(key)) is not None
+    }
+    return CaseFacts(
+        template_key=parts.template.key,
+        template_state=parts.template.jurisdiction,
+        client_settings_id=parts.client_settings,
+        client_settings=parts.client.settings(),
+        case_number=case.case_number,
+        client_type=client.client_type,
+        consumer_name=consumer.legal_name,
+        consumer_name_may_be_truncated=_name_still_as_parsed(consumer_record, consumer.legal_name),
+        addresses=addresses,
+        external_account_id=account.external_account_id,
+        product_code=account.product_code,
+        creditor_name=account.creditor_name,
+        charge_off_date=account.charge_off_date,
+        current_balance=account.current_balance,
+        account_extra=account.extra_data or {},
+        transactions=transactions,
+        represented_by_attorney=represented is not None,
+        pre_demand_approval_id=approval_id,
+        has_lawsuit=has_lawsuit is not None,
+        scra_result=scra.result if scra else None,
+        scra_completed_at=scra.completed_at if scra else None,
+        rules=rules,
+        as_of=as_of,
+    )
+
+
+async def case_timezone(session: Any, case_id: UUID, *, at: datetime | None = None) -> str:
+    """The case's jurisdiction time zone (rule documents.jurisdiction_timezone, by the consumer's
+    mailing state) - the same one the builder prints dates in."""
+    case = await session.get(Case, case_id)
+    if case is None:
+        raise NotFoundError(f"Case {case_id} not found")
+    account = await session.get(Account, case.account_id)
+    consumer = await session.get(Consumer, account.consumer_id) if account else None
+    addresses = (consumer.contact_data or {}).get("addresses") if consumer else None
+    state = addresses[0].get("state") if addresses and isinstance(addresses[0], dict) else None
+    rule = (await load_rule_set(session, at=at)).get(TIMEZONE_RULE)
+    zone = ((rule.parameters.get("by_state") or {}) if rule else {}).get(state or "")
+    if not zone:
+        raise PermanentBusinessError(
+            f"Case {case.case_number}: no time zone for the consumer's mailing state "
+            f"({TIMEZONE_RULE})"
+        )
+    return str(zone)
+
+
+def _name_still_as_parsed(record: IntakeRecord | None, legal_name: str | None) -> bool:
+    """D12: the placement's name filled its whole field AND nobody has changed the consumer's
+    name since (a corrected / confirmed name lifts the refusal)."""
+    parsed = (record.parsed_data or {}) if record else {}
+    if not parsed.get("name_fills_field"):
+        return False
+    parts = parsed.get("name") or {}
+    as_parsed = " ".join(
+        p for p in (parts.get(k) for k in ("first", "middle", "last", "suffix")) if p
+    )
+    return " ".join((legal_name or "").split()) == as_parsed
+
+
+# ---------------------------------------------------------------- mapping (pure)
+
+
+@dataclass
+class _Itemization:
+    date: date
+    amount: Decimal
+    interest: Decimal
+    fees: Decimal
+    payments: Decimal
+
+
+@dataclass
+class _Context:
+    facts: CaseFacts
+    rules_used: set[str] = field(default_factory=set)
+
+    # ---- rules
+    def rule(self, key: str) -> Mapping[str, Any]:
+        found = self.facts.rules.get(key)
+        if found is None:
+            raise Missing(f"no firm rule {key} in force")
+        self.rules_used.add(found.ref)
+        return found.parameters
+
+    # ---- consumer / address
+    @cached_property
+    def address(self) -> Address:
+        if not self.facts.addresses:
+            raise Missing("the consumer has no mailing address")
+        return self.facts.addresses[0]
+
+    @cached_property
+    def state(self) -> str:
+        if not self.address.state:
+            raise Missing("the consumer's mailing state is not stored")
+        return self.address.state
+
+    @cached_property
+    def timezone(self) -> str:
+        zones = self.rule(TIMEZONE_RULE).get("by_state") or {}
+        zone = zones.get(self.state)
+        if not zone:
+            raise Missing(f"{TIMEZONE_RULE} has no time zone for state {self.state}")
+        try:
+            ZoneInfo(zone)
+        except ZoneInfoNotFoundError:
+            raise Missing(f"{TIMEZONE_RULE}: unknown time zone for state {self.state}") from None
+        return str(zone)
+
+    @cached_property
+    def letter_date(self) -> date:
+        return local_date(self.facts.as_of, self.timezone)
+
+    def consumer_name(self) -> str:
+        if self.facts.consumer_name_may_be_truncated:
+            raise Missing("the name fills the placement file's name field and may be cut off (D12)")
+        return name_text(self.facts.consumer_name, "consumer name")
+
+    def require_not_represented(self) -> None:
+        if self.facts.represented_by_attorney:
+            raise Missing(
+                "the consumer is represented by an attorney; counsel's details are not "
+                "stored yet (decision O8)"
+            )
+
+    # ---- account
+    @property
+    def ownership(self) -> str:
+        found = OWNERSHIP.get(self.facts.client_type)
+        if found is None:
+            raise Missing("client type is neither original_creditor nor debt_buyer")
+        return found
+
+    @cached_property
+    def display(self) -> tuple[int, str]:
+        setting = self.facts.client_settings.get("account_number_display")
+        if not isinstance(setting, Mapping) or not setting.get("last_digits"):
+            raise Missing(
+                f"client settings {self.facts.client_settings_id} have no account_number_display"
+            )
+        return int(setting["last_digits"]), str(setting.get("mask", ""))
+
+    def original_creditor(self) -> Mapping[str, Any]:
+        found = self.facts.account_extra.get("original_creditor")
+        if not isinstance(found, Mapping):
+            raise Missing(
+                "original creditor is not stored (accounts.extra_data.original_creditor, "
+                "from the client's placement file - decision O1)"
+            )
+        return found
+
+    def last_digits(self) -> str:
+        digits, _ = self.display
+        if self.ownership == "original":
+            number = self.facts.external_account_id or ""
+            source = "accounts.external_account_id"
+        else:
+            number = str(self.original_creditor().get("account_last_digits") or "")
+            source = "accounts.extra_data.original_creditor.account_last_digits"
+        tail = number[-digits:]
+        if len(tail) < digits or not tail.isdigit():
+            raise Missing(f"the account number does not end in {digits} digits ({source})")
+        return tail
+
+    def creditor_current(self) -> str:
+        return name_text(self.facts.creditor_name, "creditor name")
+
+    def creditor_original(self) -> str:
+        if self.ownership == "original":
+            return self.creditor_current()
+        return name_text(self.original_creditor().get("name"), "original creditor name")
+
+    def creditor_on(self, day: date) -> str:
+        """Owner of the debt on a date: the last recorded transfer on or before it, else the
+        original creditor (rule lifecycle.validation.itemization `creditor_on_date`)."""
+        if self.ownership == "original":
+            return self.creditor_current()
+        owner = self.creditor_original()
+        transfers: list[tuple[date, str]] = []
+        for transfer in self.facts.account_extra.get("chain_of_title") or []:
+            when = _iso_date(transfer.get("date"))
+            if when is None:
+                raise Missing("a chain-of-title entry has no valid date")
+            transfers.append((when, name_text(transfer.get("name"), "chain-of-title name")))
+        transfers.sort(key=lambda t: t[0])  # by date, whatever order they were stored in
+        for (when, name), later in pairwise(transfers):
+            if when == later[0] and name != later[1]:
+                raise Missing("two chain-of-title transfers on the same date name different owners")
+        for when, name in transfers:
+            if when <= day:
+                owner = name
+        return owner
+
+    # ---- itemization (D1, D2)
+    @cached_property
+    def itemization(self) -> _Itemization:
+        params = self.rule(ITEMIZATION_RULE)
+        if params.get("reference_date") != "charge_off":
+            raise Missing(f"{ITEMIZATION_RULE}: only reference_date charge_off is supported")
+        if self.facts.charge_off_date is None:
+            raise Missing("charge-off date is not stored (accounts.charge_off_date)")
+        reported = self.facts.account_extra.get("itemization")
+        if not isinstance(reported, Mapping):
+            raise Missing(
+                "the client's itemization figures are not stored (accounts.extra_data."
+                "itemization); rule says fail when not reported"
+            )
+        missing = [k for k in ("amount", "interest", "fees", "payments", "as_of")
+                   if reported.get(k) in (None, "")]  # fmt: skip
+        if missing:
+            raise Missing(f"itemization figures missing {', '.join(missing)}")
+        through = _iso_date(reported["as_of"])
+        if through is None:
+            raise Missing("itemization as_of is not a valid date")
+        try:
+            buckets = {k: Decimal(str(reported[k])) for k in ("interest", "fees", "payments")}
+            amount = Decimal(str(reported["amount"]))
+        except InvalidOperation:
+            raise Missing("an itemization figure is not a number") from None
+        for t in self.facts.transactions:
+            if t.effective_date <= through:
+                continue
+            bucket = ACTIVITY_BUCKET.get(t.kind)
+            if bucket is None:
+                raise Missing(f"account transaction type {t.kind!r} is not mapped to itemization")
+            buckets[bucket] += t.amount
+        if params.get("reconcile_with_current_balance", True):
+            if self.facts.current_balance is None:
+                raise Missing("current balance is not stored")
+            total = amount + buckets["interest"] + buckets["fees"] - buckets["payments"]
+            if total != self.facts.current_balance:
+                raise Missing(
+                    "itemization does not reconcile with accounts.current_balance "
+                    "(amount + interest + fees - payments)"
+                )
+        return _Itemization(self.facts.charge_off_date, amount, **buckets)
+
+    # ---- validation period (D3)
+    @cached_property
+    def validation_end(self) -> date:
+        params = self.rule(PERIOD_END_RULE)
+        start = self.letter_date
+        lists = params.get("legal_public_holidays") or {}
+        holidays = {date.fromisoformat(d) for days in lists.values() for d in days}
+        received = add_business_days(start, int(params["assumed_receipt_business_days"]), holidays)
+        for year in range(start.year, received.year + 1):  # every year the window touches
+            if str(year) not in lists:
+                raise Missing(f"{PERIOD_END_RULE} has no legal public holiday list for {year}")
+        end = received + timedelta(
+            days=int(params["period_days"]) + int(params.get("extra_days", 0))
+        )
+        if params.get("roll_forward"):
+            raise Missing(f"{PERIOD_END_RULE}: roll_forward is not supported")
+        return end
+
+
+def _iso_date(value: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+Resolver = Callable[[_Context], Any]
+
+
+def _address_line1(c: _Context) -> str:
+    return name_text(c.address.line1, "street address")
+
+
+def _address_line2(c: _Context) -> str:
+    return " ".join((c.address.line2 or "").split())
+
+
+def _csz(c: _Context) -> str:
+    a = c.address
+    return city_state_zip(a.city, a.state, a.zip)
+
+
+def _recipient(fn: Resolver) -> Resolver:
+    def resolve(c: _Context) -> Any:
+        c.require_not_represented()
+        return fn(c)
+
+    return resolve
+
+
+def _pre_suit(value: Resolver) -> Resolver:
+    """Lawsuit fields: '' when the case has no lawsuit; otherwise not built yet."""
+
+    def resolve(c: _Context) -> Any:
+        if c.facts.has_lawsuit:
+            raise NotSupported("lawsuit data is not built yet")
+        return value(c)
+
+    return resolve
+
+
+def _defendants(c: _Context) -> list[dict[str, str]]:
+    c.require_not_represented()
+    line1 = _address_line1(c)
+    line2 = _address_line2(c)
+    return [
+        {
+            "name": c.consumer_name(),
+            "address_1": f"{line1}, {line2}" if line2 else line1,
+            "city_state_zip": _csz(c),
+            "attorney_name": "",
+            "attorney_address": "",
+        }
+    ]
+
+
+def _number_masked(c: _Context) -> str:
+    _, mask = c.display
+    return f"{mask}{c.last_digits()}"
+
+
+def _previous(masked: bool) -> Resolver:
+    def resolve(c: _Context) -> str:
+        if not c.facts.client_settings.get("show_previous_account_number"):
+            return ""
+        digits, mask = c.display
+        tail = str(c.facts.account_extra.get("previous_account_last_digits") or "")[-digits:]
+        if len(tail) < digits or not tail.isdigit():
+            raise Missing(
+                "previous account number is not stored "
+                "(accounts.extra_data.previous_account_last_digits)"
+            )
+        return f"{mask}{tail}" if masked else tail
+
+    return resolve
+
+
+def _account_type(c: _Context) -> str:
+    labels = c.facts.client_settings.get("account_type_labels") or {}
+    label = labels.get(c.facts.product_code or "")
+    if not label:
+        raise Missing(
+            f"client settings {c.facts.client_settings_id} have no account_type_labels entry "
+            "for this product code"
+        )
+    return str(label)
+
+
+def _is_judgment(c: _Context) -> bool:
+    if c.facts.product_code == "judgment":
+        raise NotSupported("judgment placements are not built yet (gap G4)")
+    return False
+
+
+def _invoices(c: _Context) -> list[Any]:
+    if c.facts.client_settings_id in INVOICE_CLIENT_SETTINGS:
+        raise Missing("invoice lines are not stored (gap G5)")
+    return []
+
+
+def _attorney_reviewed(c: _Context) -> bool:
+    return c.facts.pre_demand_approval_id is not None
+
+
+def _military_status(c: _Context) -> str:
+    if c.facts.scra_result is None:
+        raise Missing("no completed SCRA check")
+    status = MILITARY_STATUS.get(c.facts.scra_result)
+    if status is None:
+        raise Missing("the latest SCRA check is not clear")
+    return status
+
+
+def _military_date(c: _Context) -> str:
+    if c.facts.scra_completed_at is None:
+        raise Missing("no completed SCRA check")
+    return long_date(local_date(c.facts.scra_completed_at, c.timezone))
+
+
+def _gap(reason: str) -> Resolver:
+    def resolve(c: _Context) -> Any:
+        raise Missing(reason)
+
+    resolve.unsourced = reason  # type: ignore[attr-defined]
+    return resolve
+
+
+def _rule_needed(rule: str) -> Resolver:
+    reason = f"needs firm rule {rule} (docs/case_data_field_map.md)"
+
+    def resolve(c: _Context) -> Any:
+        raise NotSupported(reason)
+
+    resolve.unsourced = reason  # type: ignore[attr-defined]
+    return resolve
+
+
+# Every field the builder can supply, by schema path (lists: the list path; its items are built
+# whole). Sections present here are "supported"; any other section fails as not supported yet.
+RESOLVERS: dict[str, Resolver] = {
+    # letter
+    "letter.date": lambda c: long_date(c.letter_date),
+    "letter.reference": lambda c: name_text(c.facts.case_number, "case number"),
+    "letter.attorney_reviewed": _attorney_reviewed,
+    "letter.signer": _rule_needed("documents.letter.signer (P7)"),
+    "letter.signer_title": _rule_needed("documents.letter.signer (P7)"),
+    "letter.mini_miranda_full": _rule_needed("documents.letter.mini_miranda (P8)"),
+    # recipient = the consumer (letters to counsel are refused until O8)
+    "recipient.name": _recipient(lambda c: c.consumer_name()),
+    "recipient.firm": _recipient(lambda c: ""),
+    "recipient.address_1": _recipient(_address_line1),
+    "recipient.address_2": _recipient(_address_line2),
+    "recipient.city_state_zip": _recipient(_csz),
+    "recipient.is_attorney": lambda c: c.facts.represented_by_attorney,
+    "recipient.is_third_party": _gap("authorized third parties are not stored (gap G3)"),
+    # consumer
+    "consumer.name": lambda c: c.consumer_name(),
+    "consumer.address_1": _address_line1,
+    "consumer.address_2": _address_line2,
+    "consumer.city_state_zip": _csz,
+    # account
+    "account.number_masked": _number_masked,
+    "account.last4": lambda c: c.last_digits(),
+    "account.previous_number": _previous(masked=True),
+    "account.previous_last4": _previous(masked=False),
+    "account.type": _account_type,
+    "account.ownership": lambda c: c.ownership,
+    "account.is_judgment": _is_judgment,
+    "account.creditor_current": lambda c: c.creditor_current(),
+    "account.creditor_original": lambda c: c.creditor_original(),
+    "account.creditor_at_itemization": lambda c: c.creditor_on(c.itemization.date),
+    "account.original_creditor_address": lambda c: name_text(
+        c.original_creditor().get("address"), "original creditor address"
+    ),
+    "account.invoices": _invoices,
+    # itemization / balance / validation
+    "itemization.date": lambda c: long_date(c.itemization.date),
+    "itemization.amount": lambda c: money(c.itemization.amount, "itemization amount"),
+    "itemization.interest": lambda c: money(c.itemization.interest, "interest"),
+    "itemization.fees": lambda c: money(c.itemization.fees, "fees"),
+    "itemization.payments": lambda c: money(c.itemization.payments, "payments"),
+    "balance.current": lambda c: money(c.facts.current_balance, "current balance"),
+    "validation.end_date": lambda c: long_date(c.validation_end),
+    # before suit only (lawsuit data is not built yet)
+    "case.number": _pre_suit(lambda c: ""),
+    "court.name": _pre_suit(lambda c: ""),
+    "plaintiff.name": _pre_suit(lambda c: c.creditor_current()),
+    "defendant.name": _pre_suit(lambda c: c.consumer_name()),
+    "defendants": _defendants,
+    "party_represented": lambda c: "Plaintiff",
+    # SCRA
+    "military.search_date": _military_date,
+    "military.status": _military_status,
+    "military.identifiers_used": _gap("DMDC identifiers used are not stored (gap G14)"),
+    "jdx.debtor_name": lambda c: c.consumer_name(),
+}
+
+
+def section_of(path: str) -> str:
+    return path.split("[", 1)[0].split(".", 1)[0]
+
+
+def resolver_path(path: str) -> str:
+    """`account.invoices[].amount` -> `account.invoices`; `defendants[].name` -> `defendants`."""
+    return path.split("[", 1)[0]
+
+
+SUPPORTED_SECTIONS = frozenset(section_of(p) for p in RESOLVERS)
+
+
+def coverage(fields: frozenset[str]) -> tuple[list[str], list[str]]:
+    """(sections not supported yet, fields in supported sections with no source yet)."""
+    sections = sorted({section_of(f) for f in fields} - SUPPORTED_SECTIONS)
+    unsourced = sorted(
+        path
+        for path in {resolver_path(f) for f in fields if section_of(f) in SUPPORTED_SECTIONS}
+        if path not in RESOLVERS or hasattr(RESOLVERS[path], "unsourced")
+    )
+    return sections, unsourced
+
+
+def build_from_facts(
+    facts: CaseFacts, fields: frozenset[str]
+) -> tuple[dict[str, Any], list[str], date | None]:
+    """(case data, rule refs used, letter date). Raises CaseDataError naming every problem."""
+    context = _Context(facts)
+    problems: list[str] = []
+    # D7: a template package covers one state.
+    if facts.template_state:
+        if not facts.addresses or not facts.addresses[0].state:
+            problems.append("consumer: mailing state is not stored")
+        elif facts.addresses[0].state != facts.template_state:
+            problems.append(
+                f"consumer: mailing state {facts.addresses[0].state} is not covered by this "
+                f"template package ({facts.template_state}) - decision D7"
+            )
+    for name in sorted({section_of(f) for f in fields} - SUPPORTED_SECTIONS):
+        problems.append(f"section {name} not supported yet")
+    data: dict[str, Any] = {}
+    for path in sorted({resolver_path(f) for f in fields if section_of(f) in SUPPORTED_SECTIONS}):
+        resolve = RESOLVERS.get(path)
+        try:
+            if resolve is None:
+                raise NotSupported("not supported yet")
+            value = resolve(context)
+        except Missing as exc:
+            problems.append(f"{path}: {exc}")
+            continue
+        _put(data, path, value)
+    if problems:
+        raise CaseDataError(facts.template_key, facts.case_number, problems)
+    letter = context.letter_date if "letter.date" in fields else None
+    return data, sorted(context.rules_used), letter
+
+
+def _put(data: dict[str, Any], path: str, value: Any) -> None:
+    head, _, rest = path.partition(".")
+    if not rest:
+        data[head] = value
+    else:
+        data.setdefault(head, {})[rest] = value

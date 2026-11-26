@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template web web-install web-types web-check web-build approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show web web-install web-types web-check web-build approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -41,6 +41,13 @@ approvals: ## List pending approvals (dev tool; Phase 5 adds the authenticated A
 decide: ## Decide an approval, e.g. `make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."`
 	@test -n "$(approval)" -a -n "$(decision)" -a -n "$(reviewer)" || (echo 'usage: make decide approval=<id> decision=approve|reject|request_changes reviewer=<email> [notes="..."]' && exit 2)
 	uv run python scripts/approvals.py decide --approval "$(approval)" --decision "$(decision)" --reviewer "$(reviewer)" --notes "$(notes)"
+
+doc-approvals: ## Documents waiting for approval (dev tool), then `make doc-show` / `make decide`
+	uv run python scripts/documents.py list
+
+doc-show: ## Write a document's PDF to .data/review/ to view it, e.g. `make doc-show document=<id> [by=attorney@example.com]`
+	@test -n "$(document)" || (echo 'usage: make doc-show document=<id> [by=<email>]' && exit 2)
+	uv run python scripts/documents.py show --document "$(document)" $(if $(by),--by "$(by)",)
 
 # ---------------------------------------------------------------- case lifecycle
 lifecycle: ## Start a case's lifecycle workflow (needs `make worker`), e.g. `make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]`
@@ -103,6 +110,9 @@ load-templates: ## Validate + load document_templates/ (changed files -> new ver
 render-template: ## Preview a template as PDF with the synthetic sample case, e.g. `make render-template id=L01 [client=bank_of_america] [scenario=attorney_copy,boa]`
 	@test -n "$(id)" || (echo "usage: make render-template id=L01 [client=<id>] [scenario=a,b] [out=file.pdf]" && exit 2)
 	uv run python scripts/render_template.py "$(id)" $(if $(client),--client "$(client)",) $(if $(scenario),--scenario "$(scenario)",) $(if $(out),--out "$(out)",)
+
+case-data-coverage: ## Which templates the case data builder can build today, e.g. `make case-data-coverage [case=SYN-00002]`
+	uv run python scripts/case_data_coverage.py $(if $(case),--case "$(case)",)
 
 psql: ## Open psql on the app database
 	docker compose exec postgres psql -U lanis -d lanis
