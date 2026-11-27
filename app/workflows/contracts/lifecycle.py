@@ -290,6 +290,7 @@ class RecordAgentFailureInput(BaseModel):
     task_id: UUID
     prepared: PreparedAgent
     error_code: str
+    usage: dict[str, int] = Field(default_factory=dict)  # tokens spent before it failed
 
 
 # ---------------------------------------------------------------- updates (from people)

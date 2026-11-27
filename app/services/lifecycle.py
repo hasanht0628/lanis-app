@@ -693,7 +693,7 @@ async def record_agent_failure(db: Database, params: RecordAgentFailureInput) ->
             _event(
                 params.case_id,
                 "checklist.failed",
-                {"error_code": params.error_code},
+                {"error_code": params.error_code, "usage": params.usage},
                 actor_type="agent",
                 actor_id=params.prepared.execution_id,
                 correlation=params.prepared.execution_id,

@@ -12,10 +12,12 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI
 
+from app.api import v1
 from app.api.errors import register_error_handlers
 from app.api.middleware import add_request_context_middleware
 from app.api.routes import durable, health, workflows
 from app.core.config import Settings, get_settings
+from app.core.errors import ConfigurationError
 from app.db.session import Database
 from app.observability.logging import configure_logging
 from app.orchestration.client import TemporalClientProvider
@@ -54,6 +56,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.logging)
+    problem = settings.auth_problem()
+    if problem:  # never serve with dev sign-in outside local/test, or a half-configured SSO
+        raise ConfigurationError(problem)
 
     app = FastAPI(
         title="Lanis API",
@@ -69,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
 
     app.include_router(health.router)
+    app.include_router(v1.router)  # staff API: every route needs a signed-in staff member
     if (
         settings.is_local
     ):  # no authentication yet - diagnostic and workflow endpoints are local-only

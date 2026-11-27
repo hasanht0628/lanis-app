@@ -30,6 +30,7 @@ from uuid import UUID, uuid4
 import structlog
 from pydantic import BaseModel, Field
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,6 +44,7 @@ from app.agents.notes_extraction.agent import (
     notes_extraction_agent,
 )
 from app.agents.notes_extraction.contracts import NotesFacts, to_notes_facts
+from app.agents.usage import usage_dict
 from app.core.config import LlmSettings
 from app.core.errors import ConfigurationError, NotFoundError
 from app.core.pii import PiiCipher
@@ -664,6 +666,7 @@ async def run_intake(
                     db, notes.anchor_record_id, uuid4(), llm=llm, durable=False
                 )
                 execution_id, started = prepared.execution_id, time.monotonic()
+                spent = RunUsage()  # kept even if the run fails
                 try:
                     run = await notes_extraction_agent.run(
                         notes_prompt(notes.notes),
@@ -671,14 +674,9 @@ async def run_intake(
                         model=model,
                         instructions=prepared.system_prompt,
                         model_settings=prepared.model_settings,  # type: ignore[arg-type]
+                        usage=spent,
                     )
                     facts, error_code = to_notes_facts(run.output), None
-                    usage = {
-                        "input_tokens": run.usage.input_tokens,
-                        "output_tokens": run.usage.output_tokens,
-                        "requests": run.usage.requests,
-                    }
-                    usage_total.update(usage)
                 except Exception as exc:
                     error_code, _ = agent_error_code(exc)
                     log.warning(
@@ -688,6 +686,8 @@ async def run_intake(
                         error_type=type(exc).__name__,
                         duration_ms=round((time.monotonic() - started) * 1000),
                     )
+                usage = usage_dict(spent)
+                usage_total.update(usage)
             return await decide_placement(
                 db,
                 batch_id=info.batch_id,

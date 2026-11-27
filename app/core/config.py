@@ -24,6 +24,8 @@ def _settings_config(prefix: str = "") -> SettingsConfigDict:
         env_file_encoding="utf-8",
         env_ignore_empty=True,  # `FOO=` in .env means "use the default"
         extra="ignore",
+        # Validation errors must never echo the input: it holds passwords and keys.
+        hide_input_in_errors=True,
     )
 
 
@@ -94,6 +96,23 @@ class LlmSettings(BaseSettings):
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
 
 
+class AuthSettings(BaseSettings):
+    """Who is calling the API (app/auth). `dev`: local-only sign-in as a seeded user, tokens
+    signed with AUTH_DEV_SIGNING_KEY. `oidc`: tokens issued by the firm's identity provider,
+    verified against its published signing keys (JWKS)."""
+
+    model_config = _settings_config("AUTH_")
+
+    mode: Literal["dev", "oidc"] = "dev"
+    dev_signing_key: SecretStr | None = None
+    token_ttl_minutes: int = Field(default=480, ge=5, le=1440)
+    oidc_issuer: str | None = None  # e.g. https://login.microsoftonline.com/<tenant>/v2.0
+    oidc_audience: str | None = None  # the API's client id / audience
+    oidc_client_id: str | None = None  # the web app's client id (sent to the browser)
+    oidc_jwks_url: str | None = None  # default: discovered from the issuer
+    oidc_email_claim: str = "email"
+
+
 class LoggingSettings(BaseSettings):
     model_config = _settings_config("LOG_")
 
@@ -119,6 +138,15 @@ class Settings(BaseSettings):
     temporal: TemporalSettings = Field(default_factory=TemporalSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
+
+    def auth_problem(self) -> str | None:
+        """Why this sign-in configuration must not serve requests (checked at API start-up)."""
+        if self.auth.mode == "dev" and not self.is_local:
+            return "AUTH_MODE=dev is only allowed when APP_ENV is local or test"
+        if self.auth.mode == "oidc" and not (self.auth.oidc_issuer and self.auth.oidc_audience):
+            return "AUTH_MODE=oidc needs AUTH_OIDC_ISSUER and AUTH_OIDC_AUDIENCE"
+        return None
 
     @property
     def is_local(self) -> bool:

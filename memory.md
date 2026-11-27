@@ -60,6 +60,8 @@ app/
                          notes_extraction/, pre_demand/, case_tools/ (read-only tools + citations)
   integrations/          vendor adapter interface + fakes.py (dev only)
   storage/               encrypted object store (local files now, S3 later)
+  auth/                  sign-in: tokens.py (dev HS256 / OIDC JWKS), principal.py, permissions.py
+  queries/               read models for the staff UI (approvals, cases, agents, attention, documents)
   documents/             document templates: library.py (read the package), validation.py,
                          render.py (sandboxed Jinja2 -> HTML), pdf.py (Gotenberg), repository.py,
                          fields.py (fields a template reads, from its source), case_data.py
@@ -70,10 +72,12 @@ app/
   workflows/             deterministic workflow code: intake.py, case_lifecycle.py, hello.py;
                          contracts/ = Pydantic payloads
   orchestration/         Temporal client + codec, worker, registry, starters, interceptors
-  api/                   routes (health, hello demo, durable dev routes), deps, middleware, errors
+  api/                   v1/ = staff API (auth, lookups, approvals, cases, agents, attention, documents);
+                         routes/ (health, local-only dev routes), deps (PrincipalDep...), errors
 rules/baseline_rules.yaml               firm rules (intake.*, lifecycle.*)
 agents/definitions.yaml                 agent prompts + settings
 workflow_definitions/*.yaml             case lifecycles
+web/                                    staff web app (React, Vite, TS) - structure in web/README.md
 document_templates/                     the firm's 56 letter/court templates (Jinja2 HTML), client wording,
                                         Ohio constants, case-data JSON Schema, samples, preview PDFs
 migrations/versions/                    Alembic (3 revisions)
@@ -422,7 +426,47 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   placeholder (L01 for LVNV is refused); "N.A.." double period wherever a sentence ends with a
   creditor name ending in "N.A." (11 previews show it).
 
-## 12. Tests
+## 12. Staff API and web app (app/api/v1, app/auth, app/queries, web/)
+
+* **Auth:** bearer tokens. `AUTH_MODE=dev` (refused unless APP_ENV local/test): `POST
+  /api/v1/auth/dev-login {email}` -> HS256 token (`AUTH_DEV_SIGNING_KEY`, 8h). `AUTH_MODE=oidc`:
+  provider tokens verified against its JWKS (issuer + audience + exp required; RS256/ES256). The
+  user must exist and be active (match: identity_provider_subject, then email); staff roles only
+  (client_viewer gets 403). 401 has code `unauthenticated`. Browser SSO flow: not built.
+* **Routes** (`/api/v1`): auth/config, auth/dev-users, auth/dev-login, me, lookups, approvals
+  (+ detail with the checklist behind it, + POST decision), cases (filters, paging) / {id} /
+  progress (live Temporal query, null if not running) / events (GET history, POST report) /
+  holds/{id}/release / resume, agent-runs (+ detail with output), agents, attention,
+  documents/{id}/file (decrypted PDF, no-store).
+* **Layering:** routes are thin; reads in `app/queries/*` (pydantic views); actions are workflow
+  updates in `app/services/case_actions.py` / `approvals.submit_decision`, so the workflow +
+  DB triggers check roles (operator decision -> 422, non-attorney on attorney approval -> 422).
+  Agent run output comes from the case event it wrote (checklist.prefilled / intake.decision).
+* **Web:** `web/` - Vite + React 19 + TS 7, TanStack Query (5 s polling), React Router,
+  Tailwind v4 + shadcn/ui (radix-nova), openapi-fetch with types generated from
+  `web/openapi.json` (`make web-types`; `tests/unit/test_web_contract.py` fails if stale), oxlint.
+  Feature folders (`src/features/<area>/{api.ts, *-page.tsx, components/}`), shared pieces in
+  `src/components/{ui,layout,common,domain}`. Token in sessionStorage. Dev: `make web` (:5173,
+  proxies /api to :8000).
+
+* **Agent stats** (`/api/v1/stats/agents?days=&workflow_version=`, `app/queries/stats.py`,
+  web `/stats`): runs per agent+prompt version (completed/failed, median time, tokens incl.
+  failed runs), runs per day, lifecycle step outcomes, waiting now (approvals, escalations,
+  holds, documents in review), approval rate per approval rule (approved / decided; withdrawn
+  and pending excluded; median wait; median active review; split by workflow version),
+  oversight interventions (human case events: changes requested, rejected, resumed, hold
+  released, hold opened by a person), cost = tokens + people's time. No money (no price list,
+  no hourly rates - owner skipped); no kill switch (owner skipped); "cost per accepted outcome"
+  waits for a definition of accepted outcome. Failed agent runs now keep their tokens
+  (`RunUsage` passed into `agent.run`, `app/agents/usage.py`). Active review time: the web app
+  measures visible time on an approval page and POSTs `/approvals/{id}/review-time` ->
+  `audit_events` (action `approval.reviewed`, capped 2h per viewing).
+* **Approval <-> task matching** (`app/queries/approvals._TASK_OF_APPROVAL`): step approvals
+  target the task; document approvals target the document and are matched to their
+  `document_approval` step via `result_refs.approval_id` - never other steps (L01's generate
+  step also records the pre-demand approval id, D14).
+
+## 12a. Tests
 
 * Markers: default run = unit + workflow; `integration` (needs `make up`); `live_llm` (costs money).
   pytest-asyncio auto mode, session-scoped loop.
@@ -454,7 +498,7 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   the new rules + templates: `make reset-db` (or `make load-rules load-workflows` +
   `make load-templates by=attorney@example.com` and re-seed) before generating notices.
 * `make setup`/`reset-db` load everything in the right order.
-* Not built: real vendors, Phase 5 authenticated approvals API (dev routes are local-only), Langfuse
+* Not built: real vendors, browser SSO sign-in (API side is OIDC-ready), Langfuse
   (Phase 6), Bedrock, stages 05 collection - 11, probate/estate handling, sending to counsel,
   mail sorting / ingestion, client/consumer memory layer (approved, schema change OK, timing
   open), Temporal codec server for the UI, non-owner DB role in production.

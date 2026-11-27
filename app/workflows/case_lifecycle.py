@@ -36,6 +36,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from pydantic_ai.exceptions import AgentRunError
+    from pydantic_ai.usage import RunUsage
 
     from app.activities.lifecycle import LifecycleActivities
     from app.agents.errors import agent_error_code
@@ -45,6 +46,7 @@ with workflow.unsafe.imports_passed_through():
         pre_demand_checklist_agent,
     )
     from app.agents.pre_demand.contracts import ChecklistDeps
+    from app.agents.usage import usage_dict
     from app.lifecycle.catalog import ELAPSED, SYSTEM_FAILURE
     from app.lifecycle.definition import (
         Step,
@@ -814,19 +816,25 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             **ACTIVITY,
         )
         items = list(step.params["checklist"])
+        usage = RunUsage()  # filled as the run goes, so a failed run's tokens are known too
         try:
             run = await pre_demand_checklist_agent.run(
                 build_checklist_prompt(self._case_id, items),
                 deps=ChecklistDeps(case_id=self._case_id, item_keys=tuple(i["key"] for i in items)),
                 instructions=build_instructions(prepared.system_prompt, self._feedback),
                 model_settings=prepared.model_settings,  # type: ignore[arg-type]
+                usage=usage,
             )
         except (AgentRunError, ActivityError) as exc:
             error_code, _ = agent_error_code(exc)
             await workflow.execute_activity_method(
                 LifecycleActivities.record_agent_failure,
                 RecordAgentFailureInput(
-                    case_id=self._case_id, task_id=task_id, prepared=prepared, error_code=error_code
+                    case_id=self._case_id,
+                    task_id=task_id,
+                    prepared=prepared,
+                    error_code=error_code,
+                    usage=usage_dict(usage),
                 ),
                 **ACTIVITY,
             )
@@ -839,11 +847,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 task_id=task_id,
                 prepared=prepared,
                 output=run.output.model_dump(mode="json"),
-                usage={
-                    "input_tokens": run.usage.input_tokens,
-                    "output_tokens": run.usage.output_tokens,
-                    "requests": run.usage.requests,
-                },
+                usage=usage_dict(run.usage),
             ),
             **ACTIVITY,
         )

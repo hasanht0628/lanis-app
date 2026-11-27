@@ -25,9 +25,10 @@ later) · Temporal durable workflows · PostgreSQL 17 + pgvector · SQLAlchemy 2
 | 3b - Placement intake | Reads a client's YGC file, checks the data, extracts facts from notes with Claude, applies firm rules, opens cases | `make intake client=NPF file=...` |
 | 4 - Durable execution | Intake and case lifecycles run as Temporal workflows (crash-safe, retries, encrypted payloads); approvals wait durably for the right person | `make worker` |
 | 4b - Case lifecycle | Editable, versioned workflow definitions run by one generic Temporal workflow: stages 01-04 (intake → scrubs → attorney pre-demand review → validation notice) + the pre-suit wait, holds at any stage, fake vendors | `make lifecycle case=SYN-00002` |
+| 5 - Staff API + web app | Signed-in staff API (`/api/v1`, dev sign-in locally, OIDC-ready) and a React app: approvals inbox with the agent's evidence, cases with their lifecycle, agent activity, needs attention | `make api` + `make web` |
 | 4c - Document templates | The firm's 56 Ohio letter/court templates + 15 clients' wording, versioned in the DB (attorney-approved, never edited in place), filled strictly from case data and turned into PDFs by Gotenberg (headless Chromium) - all 62 preview PDFs reproduced exactly | `make render-template id=L01` |
 
-Next: human approvals API (5), Langfuse tracing (6), lifecycle stages 05-11 + real vendors. Later: client/consumer memory layer, web UI, AWS.
+Next: SSO sign-in in the browser, Langfuse tracing (6), lifecycle stages 05-11 + real vendors. Later: client/consumer memory layer, web UI, AWS.
 
 ## How it fits together
 
@@ -98,6 +99,7 @@ make psql                      # look at the results (queries below)
 |---|---|
 | Temporal UI | http://localhost:8233 |
 | Gotenberg (HTML → PDF) | http://localhost:3000/health |
+| Staff web app (after `make api` + `make web`) | http://localhost:5173 |
 | API docs / health (after `make api`) | http://localhost:8000/docs · http://localhost:8000/health |
 | Postgres | `localhost:5433`, db `lanis`, user `lanis` (password in `.env`) - or `make psql` |
 
@@ -236,6 +238,72 @@ per step), `case_events` (history), `case_holds`, `approvals`, `compliance_check
 `documents`, `communications` + `communication_deliveries`, `integration_operations`,
 `case_deadlines`, `cases.lifecycle_stage`.
 
+## Staff web app and API
+
+```bash
+make api       # API on :8000
+make worker    # needed for live progress, decisions and case actions
+make web       # web app on http://localhost:5173 - pick a seeded synthetic user to sign in
+```
+
+- **Screens:** Inbox (approvals waiting, with the checklist agent's findings and citations;
+  approve / request changes / reject), Cases (filters, each case's lifecycle steps, holds,
+  documents, history; report an event, release a hold, resume an escalated case), Agent activity
+  (every run: agent, version, case, result, model, tokens, time, output), Needs attention,
+  Agent stats (what ran / failed / is waiting, approval rate per step, oversight interventions,
+  tokens and people's time; by period and workflow version).
+- **API:** `/api/v1` (`app/api/v1/`), every route needs a bearer token. Reads come from
+  `app/queries/`; actions go through the case's workflow (`app/services/case_actions.py`,
+  `approvals.submit_decision`), so the API cannot bypass the role checks the workflows and the
+  database apply. Interactive docs at http://localhost:8000/docs.
+- **Sign-in:** `AUTH_MODE=dev` (local/test only - refused otherwise): pick a seeded user, the API
+  issues a token signed with `AUTH_DEV_SIGNING_KEY`. `AUTH_MODE=oidc`: tokens from the firm's
+  identity provider (Microsoft Entra ID / Google / Cognito...), checked against its JWKS
+  (`AUTH_OIDC_ISSUER`, `AUTH_OIDC_AUDIENCE`); users must already exist in `users`. The browser
+  side of SSO is not built yet.
+- **Changing the API:** run `make web-types` (regenerates the web app's types; a unit test fails
+  if you forget). Folder structure and conventions: [web/README.md](web/README.md).
+
+### Demo: approvals
+
+Four synthetic cases run the collections lifecycle and stop for a person. The pre-demand
+checklist is the **real** agent (a few cents of Claude per run, so `ANTHROPIC_API_KEY` must be
+set).
+
+```bash
+make up        # Postgres, Temporal, Gotenberg
+make api       # terminal 1: API on :8000
+make worker    # terminal 2: must run the CURRENT code - restart it after pulling or changing code
+make web       # terminal 3: web app on http://localhost:5173
+make demo      # terminal 4: starts the 4 lifecycles, waits until their approvals are in the inbox
+```
+
+`make demo` gives the seeded accounts the itemization figures the validation notice needs (no
+data is deleted), starts the lifecycles and waits for the approvals:
+
+| Case | Waits for | Sign in as |
+|---|---|---|
+| SYN-00001, SYN-00005 | Review of a flagged placement (intake review) | Synthetic Reviewer |
+| SYN-00002, SYN-00004 | Attorney pre-demand review and sign-off, with the checklist agent's findings and citations | Synthetic Attorney |
+
+Then, at http://localhost:5173:
+
+1. **Attorney, approve SYN-00002.** Within seconds the lifecycle generates the L01 validation
+   notice and the fake print vendor "mails" it: open the case -> **Documents** -> **Open** to see
+   the PDF.
+2. **Attorney, request changes on SYN-00004** (a note is required). The agent runs again with
+   your note and a new approval appears in the inbox.
+3. **Reviewer, approve SYN-00001.** It continues to the scrubs and the checklist agent, then
+   waits for the attorney.
+4. **Operator, open any approval.** It can be read, not decided: the firm rule names the roles,
+   and the workflow and the database check them again.
+5. **Agent stats:** the runs, the approval rate per step, your intervention (the changes
+   request) and your active review time.
+
+A case's lifecycle can be started only once: running `make demo` again changes nothing. To
+demo from scratch, `make reset-db` (recreates the app database - **all** dev data, including any
+imported placement files, is lost) and then `make demo` again.
+
 ## Document templates
 
 The firm's template library lives in [document_templates/](document_templates/): 56 Jinja2 HTML
@@ -307,6 +375,8 @@ make up / down          # start / stop Postgres + Temporal + Gotenberg (data kep
 make api / worker       # FastAPI on :8000 / Temporal worker
 make migrate | seed | load-rules | load-agents | load-workflows
 make load-templates by=<attorney> | render-template id=L01
+make web | web-install | web-types | web-check | web-build
+make demo               # approvals demo on the synthetic cases (needs make worker; real Claude, a few cents)
 make lifecycle | case-status | case-event | release-hold | resume
 make reset-db           # recreate the app DB, migrate, seed, load rules + workflows + templates (Temporal kept)
 make reset-all          # wipe ALL local data and start fresh
@@ -348,11 +418,14 @@ app/
   documents/         document templates: read/validate the package, render (Jinja2), PDF (Gotenberg)
   intake/            placement files: parser, data checks, decision engine (deterministic)
   rules/             policy_rules loading + versioning
-  services/          intake, lifecycle (+ steps), approvals, documents, role assignment
+  auth/              sign-in: tokens (dev / OIDC), the signed-in staff member, role sets
+  queries/           read models for the staff UI (approvals, cases, agent runs, attention)
+  services/          intake, lifecycle (+ steps), approvals, case actions, documents, roles
   api/               routes, dependencies, middleware, error handlers
   orchestration/     Temporal client, worker, registry, interceptors
   workflows/         deterministic workflow code; contracts/ = payload models
   activities/        side effects (DB, LLM, network)
+web/                 the staff web app (React) - see web/README.md
 rules/               firm rules to edit (YAML) -> `make load-rules`
 workflow_definitions/ case lifecycles to edit (YAML) -> `make load-workflows`
 agents/              agent prompts (YAML) -> `make load-agents`

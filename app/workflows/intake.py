@@ -26,6 +26,7 @@ from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
     from pydantic_ai.exceptions import AgentRunError
+    from pydantic_ai.usage import RunUsage
 
     from app.activities.intake import IntakeActivities
     from app.agents.errors import agent_error_code
@@ -35,6 +36,7 @@ with workflow.unsafe.imports_passed_through():
         notes_extraction_agent,
     )
     from app.agents.notes_extraction.contracts import FactError, to_notes_facts
+    from app.agents.usage import usage_dict
     from app.workflows.case_lifecycle import CaseLifecycleWorkflow, lifecycle_workflow_id
     from app.workflows.contracts.intake import (
         CaseResult,
@@ -98,23 +100,21 @@ class PlacementWorkflow(PydanticAIWorkflow):
                 ),
                 **DB_ACTIVITY,  # type: ignore[arg-type]
             )
+            spent = RunUsage()  # filled as the run goes: a failed run's tokens are kept too
             try:
                 run = await notes_extraction_agent.run(
                     build_notes_prompt(notes.notes),  # type: ignore[arg-type]
                     deps=ExtractionDeps(note_lines=frozenset(n.line for n in notes.notes)),
                     instructions=prepared.system_prompt,
                     model_settings=prepared.model_settings,  # type: ignore[arg-type]
+                    usage=spent,
                 )
                 facts, error_code = to_notes_facts(run.output), None
-                usage = {
-                    "input_tokens": run.usage.input_tokens,
-                    "output_tokens": run.usage.output_tokens,
-                    "requests": run.usage.requests,
-                }
             except (AgentRunError, ActivityError, FactError) as exc:
                 error_code = (
                     "invalid_output" if isinstance(exc, FactError) else agent_error_code(exc)[0]
                 )
+            usage = usage_dict(spent)
         return await workflow.execute_activity_method(
             IntakeActivities.decide_placement,
             DecideInput(

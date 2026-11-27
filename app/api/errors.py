@@ -10,6 +10,7 @@ import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.auth.tokens import AuthenticationError
 from app.core.errors import (
     ConflictError,
     NotFoundError,
@@ -27,6 +28,12 @@ def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
         status_code=status_code,
         content={"error": {"code": code, "message": message, "request_id": request_id}},
     )
+
+
+async def _unauthenticated(_request: Request, exc: Exception) -> JSONResponse:
+    response = _error_response(401, "unauthenticated", str(exc))
+    response.headers["WWW-Authenticate"] = "Bearer"
+    return response
 
 
 async def _not_found(_request: Request, exc: Exception) -> JSONResponse:
@@ -57,6 +64,7 @@ async def _unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
 
 def register_error_handlers(app: FastAPI) -> None:
     # Starlette picks the most specific handler by the exception's MRO, not registration order.
+    app.add_exception_handler(AuthenticationError, _unauthenticated)
     app.add_exception_handler(NotFoundError, _not_found)
     app.add_exception_handler(PermissionDeniedError, _permission_denied)
     app.add_exception_handler(ConflictError, _conflict)
