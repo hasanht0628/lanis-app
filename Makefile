@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show web web-install web-types web-check web-build approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show web web-install web-types web-check web-build demo approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -86,6 +86,9 @@ web-check: ## Type-check and lint the web app
 
 web-build: ## Production build of the web app (web/dist)
 	cd web && npm run build
+
+demo: ## Approvals demo on the synthetic cases: starts 4 lifecycles that stop for a reviewer / an attorney (needs `make worker`; real Claude, a few cents)
+	uv run python scripts/demo.py
 
 # ---------------------------------------------------------------- database
 migrate: ## Apply database migrations
