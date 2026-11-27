@@ -12,9 +12,14 @@ from app.queries.approvals import ApprovalDetail, ApprovalItem, ApprovalStatus
 from app.queries.approvals import get_approval as get_approval_view
 from app.queries.approvals import list_approvals as list_approval_views
 from app.services.approvals import submit_decision
+from app.services.review_time import record_review_time
 from app.workflows.contracts.approvals import Decision, DecisionRecorded
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
+
+
+class ReviewTimeBody(BaseModel):
+    active_seconds: int = Field(ge=0, le=86_400)
 
 
 class DecisionBody(BaseModel):
@@ -60,3 +65,15 @@ async def decide(
         decision=body.decision,
         notes=body.notes,
     )
+
+
+@router.post("/{approval_id}/review-time", status_code=204)
+async def review_time(
+    approval_id: UUID, body: ReviewTimeBody, principal: PrincipalDep, session: SessionDep
+) -> None:
+    """How long the signed-in person had this approval open and visible (one viewing)."""
+    await record_review_time(
+        session, approval_id=approval_id, user_id=principal.user_id,
+        active_seconds=body.active_seconds,
+    )  # fmt: skip
+    await session.commit()

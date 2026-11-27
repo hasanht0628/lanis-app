@@ -19,3 +19,6 @@ export const AgentActivityPage = lazy(() =>
 export const AttentionPage = lazy(() =>
   import('@/features/attention/attention-page').then((m) => ({ default: m.AttentionPage })),
 )
+export const StatsPage = lazy(() =>
+  import('@/features/stats/stats-page').then((m) => ({ default: m.StatsPage })),
+)

@@ -424,6 +424,23 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `src/components/{ui,layout,common,domain}`. Token in sessionStorage. Dev: `make web` (:5173,
   proxies /api to :8000).
 
+* **Agent stats** (`/api/v1/stats/agents?days=&workflow_version=`, `app/queries/stats.py`,
+  web `/stats`): runs per agent+prompt version (completed/failed, median time, tokens incl.
+  failed runs), runs per day, lifecycle step outcomes, waiting now (approvals, escalations,
+  holds, documents in review), approval rate per approval rule (approved / decided; withdrawn
+  and pending excluded; median wait; median active review; split by workflow version),
+  oversight interventions (human case events: changes requested, rejected, resumed, hold
+  released, hold opened by a person), cost = tokens + people's time. No money (no price list,
+  no hourly rates - owner skipped); no kill switch (owner skipped); "cost per accepted outcome"
+  waits for a definition of accepted outcome. Failed agent runs now keep their tokens
+  (`RunUsage` passed into `agent.run`, `app/agents/usage.py`). Active review time: the web app
+  measures visible time on an approval page and POSTs `/approvals/{id}/review-time` ->
+  `audit_events` (action `approval.reviewed`, capped 2h per viewing).
+* **Approval <-> task matching** (`app/queries/approvals._TASK_OF_APPROVAL`): step approvals
+  target the task; document approvals target the document and are matched to their
+  `document_approval` step via `result_refs.approval_id` - never other steps (L01's generate
+  step also records the pre-demand approval id, D14).
+
 ## 12a. Tests
 
 * Markers: default run = unit + workflow; `integration` (needs `make up`); `live_llm` (costs money).

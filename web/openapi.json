@@ -529,6 +529,152 @@
         "title": "AgentRunDetail",
         "type": "object"
       },
+      "AgentRunStats": {
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "failed_run_tokens": {
+            "$ref": "#/components/schemas/Tokens"
+          },
+          "in_progress": {
+            "title": "In Progress",
+            "type": "integer"
+          },
+          "median_duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Duration Ms"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Tokens"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "version",
+          "runs",
+          "completed",
+          "failed",
+          "in_progress",
+          "success_rate",
+          "median_duration_ms",
+          "tokens",
+          "failed_run_tokens"
+        ],
+        "title": "AgentRunStats",
+        "type": "object"
+      },
+      "AgentStats": {
+        "properties": {
+          "approvals": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalStats"
+            },
+            "title": "Approvals",
+            "type": "array"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Cost"
+          },
+          "oversight": {
+            "$ref": "#/components/schemas/Oversight"
+          },
+          "runs_by_agent": {
+            "items": {
+              "$ref": "#/components/schemas/AgentRunStats"
+            },
+            "title": "Runs By Agent",
+            "type": "array"
+          },
+          "runs_by_day": {
+            "items": {
+              "$ref": "#/components/schemas/DayCount"
+            },
+            "title": "Runs By Day",
+            "type": "array"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepStats"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "until": {
+            "format": "date-time",
+            "title": "Until",
+            "type": "string"
+          },
+          "waiting": {
+            "$ref": "#/components/schemas/Waiting"
+          },
+          "workflow_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Version"
+          }
+        },
+        "required": [
+          "since",
+          "until",
+          "workflow_version",
+          "runs_by_agent",
+          "runs_by_day",
+          "steps",
+          "waiting",
+          "approvals",
+          "oversight",
+          "cost"
+        ],
+        "title": "AgentStats",
+        "type": "object"
+      },
       "ApprovalDetail": {
         "properties": {
           "approval_type": {
@@ -912,6 +1058,113 @@
           "can_decide"
         ],
         "title": "ApprovalItem",
+        "type": "object"
+      },
+      "ApprovalStats": {
+        "properties": {
+          "approval_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Rate"
+          },
+          "approved": {
+            "title": "Approved",
+            "type": "integer"
+          },
+          "by_workflow_version": {
+            "items": {
+              "$ref": "#/components/schemas/VersionRate"
+            },
+            "title": "By Workflow Version",
+            "type": "array"
+          },
+          "changes_requested": {
+            "title": "Changes Requested",
+            "type": "integer"
+          },
+          "decided": {
+            "title": "Decided",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "median_active_review_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Active Review Seconds"
+          },
+          "median_wait_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Wait Seconds"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "rejected": {
+            "title": "Rejected",
+            "type": "integer"
+          },
+          "requested": {
+            "title": "Requested",
+            "type": "integer"
+          },
+          "reviews_tracked": {
+            "title": "Reviews Tracked",
+            "type": "integer"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "withdrawn": {
+            "title": "Withdrawn",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "title",
+          "kind",
+          "requested",
+          "pending",
+          "withdrawn",
+          "decided",
+          "approved",
+          "changes_requested",
+          "rejected",
+          "approval_rate",
+          "median_wait_seconds",
+          "median_active_review_seconds",
+          "reviews_tracked",
+          "by_workflow_version"
+        ],
+        "title": "ApprovalStats",
         "type": "object"
       },
       "AttentionItem": {
@@ -1564,6 +1817,60 @@
           "identity_review_status"
         ],
         "title": "ConsumerView",
+        "type": "object"
+      },
+      "Cost": {
+        "properties": {
+          "active_review_seconds": {
+            "title": "Active Review Seconds",
+            "type": "integer"
+          },
+          "approval_wait_seconds": {
+            "title": "Approval Wait Seconds",
+            "type": "integer"
+          },
+          "failed_run_tokens": {
+            "$ref": "#/components/schemas/Tokens"
+          },
+          "money": {
+            "title": "Money",
+            "type": "null"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Tokens"
+          }
+        },
+        "required": [
+          "tokens",
+          "failed_run_tokens",
+          "approval_wait_seconds",
+          "active_review_seconds"
+        ],
+        "title": "Cost",
+        "type": "object"
+      },
+      "DayCount": {
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "completed",
+          "failed"
+        ],
+        "title": "DayCount",
         "type": "object"
       },
       "DeadlineView": {
@@ -2406,6 +2713,13 @@
             },
             "title": "Stages",
             "type": "array"
+          },
+          "workflow_versions": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Workflow Versions",
+            "type": "array"
           }
         },
         "required": [
@@ -2413,7 +2727,8 @@
           "case_statuses",
           "stages",
           "hold_types",
-          "agents"
+          "agents",
+          "workflow_versions"
         ],
         "title": "Lookups",
         "type": "object"
@@ -2490,6 +2805,49 @@
           "client_id"
         ],
         "title": "OidcConfig",
+        "type": "object"
+      },
+      "Oversight": {
+        "properties": {
+          "by_type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Type",
+            "type": "object"
+          },
+          "decisions": {
+            "title": "Decisions",
+            "type": "integer"
+          },
+          "intervention_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intervention Rate"
+          },
+          "interventions": {
+            "title": "Interventions",
+            "type": "integer"
+          },
+          "steps_run": {
+            "title": "Steps Run",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interventions",
+          "by_type",
+          "decisions",
+          "steps_run",
+          "intervention_rate"
+        ],
+        "title": "Oversight",
         "type": "object"
       },
       "Page_CaseListItem_": {
@@ -2645,6 +3003,21 @@
         "title": "ResumeBody",
         "type": "object"
       },
+      "ReviewTimeBody": {
+        "properties": {
+          "active_seconds": {
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Active Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_seconds"
+        ],
+        "title": "ReviewTimeBody",
+        "type": "object"
+      },
       "StartIntakeRequest": {
         "properties": {
           "client_code": {
@@ -2683,6 +3056,61 @@
           }
         },
         "title": "StartLifecycleRequest",
+        "type": "object"
+      },
+      "StepStats": {
+        "properties": {
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "step",
+          "kind",
+          "runs",
+          "outcomes",
+          "failed"
+        ],
+        "title": "StepStats",
         "type": "object"
       },
       "StepView": {
@@ -2864,6 +3292,27 @@
         "title": "TokenResponse",
         "type": "object"
       },
+      "Tokens": {
+        "properties": {
+          "input_tokens": {
+            "default": 0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "requests": {
+            "default": 0,
+            "title": "Requests",
+            "type": "integer"
+          }
+        },
+        "title": "Tokens",
+        "type": "object"
+      },
       "UserRef": {
         "properties": {
           "display_name": {
@@ -2926,6 +3375,115 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VersionRate": {
+        "properties": {
+          "approval_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Rate"
+          },
+          "approved": {
+            "title": "Approved",
+            "type": "integer"
+          },
+          "decided": {
+            "title": "Decided",
+            "type": "integer"
+          },
+          "workflow_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Version"
+          }
+        },
+        "required": [
+          "workflow_version",
+          "decided",
+          "approved",
+          "approval_rate"
+        ],
+        "title": "VersionRate",
+        "type": "object"
+      },
+      "Waiting": {
+        "properties": {
+          "active_holds": {
+            "title": "Active Holds",
+            "type": "integer"
+          },
+          "agent_runs_in_progress": {
+            "title": "Agent Runs In Progress",
+            "type": "integer"
+          },
+          "approvals": {
+            "title": "Approvals",
+            "type": "integer"
+          },
+          "documents_in_review": {
+            "title": "Documents In Review",
+            "type": "integer"
+          },
+          "escalations": {
+            "title": "Escalations",
+            "type": "integer"
+          },
+          "holds_by_type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Holds By Type",
+            "type": "object"
+          },
+          "oldest_approval_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Approval At"
+          },
+          "oldest_escalation_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Escalation At"
+          }
+        },
+        "required": [
+          "approvals",
+          "oldest_approval_at",
+          "escalations",
+          "oldest_escalation_at",
+          "active_holds",
+          "holds_by_type",
+          "documents_in_review",
+          "agent_runs_in_progress"
+        ],
+        "title": "Waiting",
         "type": "object"
       },
       "WorkflowStarted": {
@@ -3361,6 +3919,58 @@
           }
         ],
         "summary": "Decide",
+        "tags": [
+          "approvals"
+        ]
+      }
+    },
+    "/api/v1/approvals/{approval_id}/review-time": {
+      "post": {
+        "description": "How long the signed-in person had this approval open and visible (one viewing).",
+        "operationId": "review_time_api_v1_approvals__approval_id__review_time_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Approval Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewTimeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Review Time",
         "tags": [
           "approvals"
         ]
@@ -4105,6 +4715,74 @@
         "summary": "Me",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/api/v1/stats/agents": {
+      "get": {
+        "description": "What ran, failed, is waiting; approval rates, interventions, tokens and people's time.\n`workflow_version` narrows to one collections-lifecycle version (before/after a redesign).",
+        "operationId": "stats_api_v1_stats_agents_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 365,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workflow_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Workflow Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStats"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Stats",
+        "tags": [
+          "stats"
         ]
       }
     },

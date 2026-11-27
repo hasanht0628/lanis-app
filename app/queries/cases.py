@@ -333,8 +333,10 @@ async def _plans(session: AsyncSession, case_id: UUID) -> list[PlanView]:
     ).all()
     # Step approvals target the task; document approvals target the document and the task
     # records the approval id (document_approval steps).
+    # (Only document_approval steps: L01's generate step also names the approval covering it.)
     by_id = {UUID(t.result_refs["approval_id"]): t.id for t in tasks
-             if (t.result_refs or {}).get("approval_id")}  # fmt: skip
+             if (t.input_refs or {}).get("kind") == "document_approval"
+             and (t.result_refs or {}).get("approval_id")}  # fmt: skip
     approvals: dict[UUID, Approval] = {}
     for approval in await session.scalars(
         select(Approval).where(

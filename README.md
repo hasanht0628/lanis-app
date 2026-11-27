@@ -249,7 +249,9 @@ make web       # web app on http://localhost:5173 - pick a seeded synthetic user
 - **Screens:** Inbox (approvals waiting, with the checklist agent's findings and citations;
   approve / request changes / reject), Cases (filters, each case's lifecycle steps, holds,
   documents, history; report an event, release a hold, resume an escalated case), Agent activity
-  (every run: agent, version, case, result, model, tokens, time, output), Needs attention.
+  (every run: agent, version, case, result, model, tokens, time, output), Needs attention,
+  Agent stats (what ran / failed / is waiting, approval rate per step, oversight interventions,
+  tokens and people's time; by period and workflow version).
 - **API:** `/api/v1` (`app/api/v1/`), every route needs a bearer token. Reads come from
   `app/queries/`; actions go through the case's workflow (`app/services/case_actions.py`,
   `approvals.submit_decision`), so the API cannot bypass the role checks the workflows and the

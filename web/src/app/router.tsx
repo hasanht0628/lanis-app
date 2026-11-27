@@ -15,6 +15,7 @@ import {
   AttentionPage,
   CaseDetailPage,
   CasesPage,
+  StatsPage,
 } from './pages'
 
 function page(element: ReactNode) {
@@ -35,6 +36,7 @@ export const router = createBrowserRouter([
           { path: 'cases/:caseId', element: page(<CaseDetailPage />) },
           { path: 'agents', element: page(<AgentActivityPage />) },
           { path: 'attention', element: page(<AttentionPage />) },
+          { path: 'stats', element: page(<StatsPage />) },
           { path: '*', element: <NotFoundPage /> },
         ],
       },

@@ -131,3 +131,18 @@
     @apply font-sans;
     }
 }
+/* Chart tokens (dataviz reference palette, validated for light and dark surfaces).
+   Charts use these roles, never raw hex: series-1 = the neutral "completed" series,
+   critical = the reserved status colour for failures (always with a label, never alone). */
+.viz-root {
+  --viz-series-1: #2a78d6;
+  --viz-critical: #d03b3b;
+  --viz-track: #cde2fb;
+  --viz-grid: #e8e7e3;
+}
+.dark .viz-root {
+  --viz-series-1: #3987e5;
+  --viz-critical: #d03b3b;
+  --viz-track: #184f95;
+  --viz-grid: #383835;
+}

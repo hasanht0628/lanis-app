@@ -81,3 +81,23 @@ export function tokens(usage: Record<string, unknown> | null | undefined): strin
   const output = Number(usage.output_tokens ?? 0)
   return input || output ? `${input.toLocaleString()} in / ${output.toLocaleString()} out` : '—'
 }
+
+export function formatPercent(value: number | null | undefined, digits = 0): string {
+  return value == null ? '—' : `${(value * 100).toFixed(digits)}%`
+}
+
+/** 95 -> "1m 35s", 7260 -> "2h 1m" */
+export function formatSeconds(seconds: number | null | undefined): string {
+  if (seconds == null) return '—'
+  if (seconds < 60) return `${seconds}s`
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  const s = seconds % 60
+  if (h > 0) return `${h}h ${m}m`
+  return s ? `${m}m ${s}s` : `${m}m`
+}
+
+/** 12900 -> "12.9K", 4_200_000 -> "4.2M" */
+export function compactNumber(value: number): string {
+  return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+}

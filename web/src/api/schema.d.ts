@@ -110,6 +110,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{approval_id}/review-time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Time
+         * @description How long the signed-in person had this approval open and visible (one viewing).
+         */
+        post: operations["review_time_api_v1_approvals__approval_id__review_time_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/attention": {
         parameters: {
             query?: never;
@@ -333,6 +353,27 @@ export interface paths {
         };
         /** Me */
         get: operations["me_api_v1_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stats
+         * @description What ran, failed, is waiting; approval rates, interventions, tokens and people's time.
+         *     `workflow_version` narrows to one collections-lifecycle version (before/after a redesign).
+         */
+        get: operations["stats_api_v1_stats_agents_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -618,6 +659,53 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** AgentRunStats */
+        AgentRunStats: {
+            /** Agent */
+            agent: string;
+            /** Completed */
+            completed: number;
+            /** Failed */
+            failed: number;
+            failed_run_tokens: components["schemas"]["Tokens"];
+            /** In Progress */
+            in_progress: number;
+            /** Median Duration Ms */
+            median_duration_ms: number | null;
+            /** Runs */
+            runs: number;
+            /** Success Rate */
+            success_rate: number | null;
+            tokens: components["schemas"]["Tokens"];
+            /** Version */
+            version: number;
+        };
+        /** AgentStats */
+        AgentStats: {
+            /** Approvals */
+            approvals: components["schemas"]["ApprovalStats"][];
+            cost: components["schemas"]["Cost"];
+            oversight: components["schemas"]["Oversight"];
+            /** Runs By Agent */
+            runs_by_agent: components["schemas"]["AgentRunStats"][];
+            /** Runs By Day */
+            runs_by_day: components["schemas"]["DayCount"][];
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Steps */
+            steps: components["schemas"]["StepStats"][];
+            /**
+             * Until
+             * Format: date-time
+             */
+            until: string;
+            waiting: components["schemas"]["Waiting"];
+            /** Workflow Version */
+            workflow_version: number | null;
+        };
         /** ApprovalDetail */
         ApprovalDetail: {
             /** Approval Type */
@@ -731,6 +819,39 @@ export interface components {
             summary: string | null;
             /** Title */
             title: string;
+        };
+        /** ApprovalStats */
+        ApprovalStats: {
+            /** Approval Rate */
+            approval_rate: number | null;
+            /** Approved */
+            approved: number;
+            /** By Workflow Version */
+            by_workflow_version: components["schemas"]["VersionRate"][];
+            /** Changes Requested */
+            changes_requested: number;
+            /** Decided */
+            decided: number;
+            /** Kind */
+            kind: string;
+            /** Median Active Review Seconds */
+            median_active_review_seconds: number | null;
+            /** Median Wait Seconds */
+            median_wait_seconds: number | null;
+            /** Pending */
+            pending: number;
+            /** Rejected */
+            rejected: number;
+            /** Requested */
+            requested: number;
+            /** Reviews Tracked */
+            reviews_tracked: number;
+            /** Rule */
+            rule: string;
+            /** Title */
+            title: string;
+            /** Withdrawn */
+            withdrawn: number;
         };
         /** AttentionItem */
         AttentionItem: {
@@ -955,6 +1076,29 @@ export interface components {
             name: string;
             /** Phones */
             phones: unknown[];
+        };
+        /** Cost */
+        Cost: {
+            /** Active Review Seconds */
+            active_review_seconds: number;
+            /** Approval Wait Seconds */
+            approval_wait_seconds: number;
+            failed_run_tokens: components["schemas"]["Tokens"];
+            /** Money */
+            money?: null;
+            tokens: components["schemas"]["Tokens"];
+        };
+        /** DayCount */
+        DayCount: {
+            /** Completed */
+            completed: number;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Failed */
+            failed: number;
         };
         /** DeadlineView */
         DeadlineView: {
@@ -1261,6 +1405,8 @@ export interface components {
             hold_types: components["schemas"]["Choice"][];
             /** Stages */
             stages: components["schemas"]["Choice"][];
+            /** Workflow Versions */
+            workflow_versions: number[];
         };
         /** Me */
         Me: {
@@ -1284,6 +1430,21 @@ export interface components {
             client_id: string | null;
             /** Issuer */
             issuer: string;
+        };
+        /** Oversight */
+        Oversight: {
+            /** By Type */
+            by_type: {
+                [key: string]: number;
+            };
+            /** Decisions */
+            decisions: number;
+            /** Intervention Rate */
+            intervention_rate: number | null;
+            /** Interventions */
+            interventions: number;
+            /** Steps Run */
+            steps_run: number;
         };
         /** Page[CaseListItem] */
         Page_CaseListItem_: {
@@ -1333,6 +1494,11 @@ export interface components {
             /** Target */
             target: string;
         };
+        /** ReviewTimeBody */
+        ReviewTimeBody: {
+            /** Active Seconds */
+            active_seconds: number;
+        };
         /** StartIntakeRequest */
         StartIntakeRequest: {
             /** Client Code */
@@ -1349,6 +1515,23 @@ export interface components {
         StartLifecycleRequest: {
             /** Workflow Key */
             workflow_key?: string | null;
+        };
+        /** StepStats */
+        StepStats: {
+            /** Failed */
+            failed: number;
+            /** Kind */
+            kind: string | null;
+            /** Outcomes */
+            outcomes: {
+                [key: string]: number;
+            };
+            /** Runs */
+            runs: number;
+            /** Stage */
+            stage: string | null;
+            /** Step */
+            step: string;
         };
         /** StepView */
         StepView: {
@@ -1404,6 +1587,24 @@ export interface components {
             token_type: "bearer";
             user: components["schemas"]["Me"];
         };
+        /** Tokens */
+        Tokens: {
+            /**
+             * Input Tokens
+             * @default 0
+             */
+            input_tokens: number;
+            /**
+             * Output Tokens
+             * @default 0
+             */
+            output_tokens: number;
+            /**
+             * Requests
+             * @default 0
+             */
+            requests: number;
+        };
         /** UserRef */
         UserRef: {
             /** Display Name */
@@ -1428,6 +1629,38 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VersionRate */
+        VersionRate: {
+            /** Approval Rate */
+            approval_rate: number | null;
+            /** Approved */
+            approved: number;
+            /** Decided */
+            decided: number;
+            /** Workflow Version */
+            workflow_version: number | null;
+        };
+        /** Waiting */
+        Waiting: {
+            /** Active Holds */
+            active_holds: number;
+            /** Agent Runs In Progress */
+            agent_runs_in_progress: number;
+            /** Approvals */
+            approvals: number;
+            /** Documents In Review */
+            documents_in_review: number;
+            /** Escalations */
+            escalations: number;
+            /** Holds By Type */
+            holds_by_type: {
+                [key: string]: number;
+            };
+            /** Oldest Approval At */
+            oldest_approval_at: string | null;
+            /** Oldest Escalation At */
+            oldest_escalation_at: string | null;
         };
         /** WorkflowStarted */
         WorkflowStarted: {
@@ -1620,6 +1853,39 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DecisionRecorded"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_time_api_v1_approvals__approval_id__review_time_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewTimeBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -2032,6 +2298,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Me"];
+                };
+            };
+        };
+    };
+    stats_api_v1_stats_agents_get: {
+        parameters: {
+            query?: {
+                days?: number;
+                workflow_version?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentStats"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

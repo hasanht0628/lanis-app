@@ -1,7 +1,7 @@
 # Lanis staff web app
 
 React app for firm staff: the approvals inbox, cases and their lifecycle, what the agents are
-doing, and what needs attention. It talks only to the staff API (`/api/v1`, `app/api/v1/`).
+doing, what needs attention, and agent / oversight stats. It talks only to the staff API (`/api/v1`, `app/api/v1/`).
 
 ```bash
 make api          # the API on :8000 (and `make worker` for live progress / decisions)
@@ -34,6 +34,7 @@ src/
     cases/
     agents/
     attention/
+    stats/              agent stats page (KPI tiles, runs-per-day chart, approval-rate meters)
   hooks/                hooks used across features (lookups, debounce)
   lib/                  formatting helpers, cn()
 ```
@@ -51,3 +52,11 @@ Rules of thumb: features never import from each other (shared pieces go to
   blob, never cached (`Cache-Control: no-store`).
 - Dev sign-in exists only when the API runs with `AUTH_MODE=dev` (local/test). Production uses
   the firm's identity provider (OIDC) - the browser sign-in flow for it is not built yet.
+
+## Charts
+
+Charts are plain SVG (no chart library). Colors are role tokens in `src/index.css`
+(`.viz-root`: `--viz-series-1`, `--viz-critical`, `--viz-track`, `--viz-grid`), validated
+for light and dark surfaces. Failure uses the reserved critical color and is always named
+(legend, tooltip, table view) - never color alone. Every chart has a hover/focus tooltip
+and a table view.

@@ -28,7 +28,13 @@ const LABELS: Record<Decision, string> = {
 }
 
 /** Approve / request changes / reject. The workflow checks the role again and records it. */
-export function DecisionPanel({ approval }: { approval: ApprovalDetail }) {
+export function DecisionPanel({
+  approval,
+  onBeforeDecide,
+}: {
+  approval: ApprovalDetail
+  onBeforeDecide?: () => void
+}) {
   const navigate = useNavigate()
   const decide = useDecide(approval.id)
   const [notes, setNotes] = useState('')
@@ -57,6 +63,7 @@ export function DecisionPanel({ approval }: { approval: ApprovalDetail }) {
   const needsNotes = (d: Decision) => d !== 'approve'
 
   async function submit(decision: Decision) {
+    onBeforeDecide?.() // report the active review time with the decision
     try {
       const result = await decide.mutateAsync({ decision, notes: notes.trim() || null })
       toast.success(`${LABELS[decision]}: ${humanize(result.status)}`)

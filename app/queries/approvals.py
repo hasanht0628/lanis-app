@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.principal import Principal
@@ -30,11 +30,16 @@ from app.rules.repository import load_rule_set
 ApprovalStatus = Literal["pending", "approved", "rejected", "changes_requested", "withdrawn"]
 
 # The lifecycle task an approval belongs to: a step approval targets the task itself; a document
-# approval targets the document and the waiting task records the approval id
-# (app/services/document_approvals.py approval_task).
+# approval targets the document and its document_approval step records the approval id
+# (app/services/document_approvals.py approval_task). Other steps may record an approval id too
+# (L01's generate step names the pre-demand approval that covers it), so only that step counts.
 _TASK_OF_APPROVAL = or_(
-    AgentTask.id == Approval.target_id,
-    AgentTask.result_refs["approval_id"].astext == cast(Approval.id, String),
+    and_(Approval.target_type == "agent_task", AgentTask.id == Approval.target_id),
+    and_(
+        Approval.target_type == "document",
+        AgentTask.input_refs["kind"].astext == "document_approval",
+        AgentTask.result_refs["approval_id"].astext == cast(Approval.id, String),
+    ),
 )
 
 

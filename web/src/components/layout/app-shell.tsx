@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, Briefcase, Inbox, Menu, Scale } from 'lucide-react'
+import { Activity, AlertTriangle, BarChart3, Briefcase, Inbox, Menu, Scale } from 'lucide-react'
 import { type ComponentType, useState } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
@@ -22,6 +22,7 @@ function useNavItems(): NavItem[] {
     { to: '/cases', label: 'Cases', icon: Briefcase },
     { to: '/agents', label: 'Agent activity', icon: Activity },
     { to: '/attention', label: 'Needs attention', icon: AlertTriangle, count: attention.data?.length },
+    { to: '/stats', label: 'Agent stats', icon: BarChart3 },
   ]
 }
 

@@ -14,11 +14,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { formatDate, formatDateTime, formatMoney, humanize } from '@/lib/format'
 
 import { useApproval } from './api'
+import { useReviewTimer } from './use-review-timer'
 import { DecisionPanel } from './components/decision-panel'
 
 export function ApprovalDetailPage() {
   const { approvalId = '' } = useParams()
   const approval = useApproval(approvalId)
+  const flushReviewTime = useReviewTimer(approvalId, approval.data?.status === 'pending')
 
   if (approval.isPending) return <PageLoading />
   if (approval.isError) return <ErrorState error={approval.error} onRetry={() => approval.refetch()} />
@@ -111,7 +113,7 @@ export function ApprovalDetailPage() {
         </div>
 
         <aside className="lg:sticky lg:top-6 lg:self-start">
-          <DecisionPanel approval={a} />
+          <DecisionPanel approval={a} onBeforeDecide={flushReviewTime} />
         </aside>
       </div>
     </>

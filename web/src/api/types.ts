@@ -29,3 +29,9 @@ export type AgentRunDetail = Schemas['AgentRunDetail']
 export type AgentDefinition = Schemas['AgentDefinitionView']
 
 export type AttentionItem = Schemas['AttentionItem']
+
+export type AgentStats = Schemas['AgentStats']
+export type AgentRunStats = Schemas['AgentRunStats']
+export type ApprovalStats = Schemas['ApprovalStats']
+export type DayCount = Schemas['DayCount']
+export type Tokens = Schemas['Tokens']

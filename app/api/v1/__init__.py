@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.v1 import agents, approvals, attention, auth, cases, documents, lookups
+from app.api.v1 import agents, approvals, attention, auth, cases, documents, lookups, stats
 
 router = APIRouter(prefix="/api/v1")
-for module in (auth, lookups, approvals, cases, agents, attention, documents):
+for module in (auth, lookups, approvals, cases, agents, attention, documents, stats):
     router.include_router(module.router)

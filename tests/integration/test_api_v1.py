@@ -213,6 +213,7 @@ async def test_an_attorney_signs_off_through_the_api(env: dict[str, Any]) -> Non
     run = (await http.get(f"/api/v1/agent-runs/{runs[0]['id']}", headers=operator)).json()
     assert run["checklist"]["items"] and run["step"] == "pre_demand_checklist"
     decided_list = (await http.get("/api/v1/approvals?status=approved", headers=operator)).json()
+    assert len(decided_list) == 1  # not also matched to the L01 step that names it (D14)
     assert decided_list[0]["reviewer"]["email"] == "attorney@example.com"
 
 
@@ -313,3 +314,60 @@ async def test_a_document_approval_shows_the_exact_pdf_to_approve(env: dict[str,
 
     case = await http.get(f"/api/v1/cases/{target}", headers=operator)
     assert case.status_code == 200 and case.json()["documents"][0]["status"] == "draft"
+
+
+# ---------------------------------------------------------------- agent stats
+
+
+async def test_agent_stats_count_runs_approval_rates_review_time_and_interventions(
+    env: dict[str, Any],
+) -> None:
+    http = env["http"]
+    reviewer = await sign_in(env, "reviewer@example.com")
+    attorney = await sign_in(env, "attorney@example.com")
+    case = await start(env, "SYN-00001")  # flagged at intake: intake review, then pre-demand
+
+    async def decide(headers: dict[str, str], step: str, decision: str, seconds: int) -> None:
+        progress = await until(env, headers, case, lambda p: p["state"] == "awaiting_approval"
+                               and p["step"] == step)  # fmt: skip
+        approval = progress["pending_approval_id"]
+        timed = await http.post(f"/api/v1/approvals/{approval}/review-time", headers=headers,
+                                json={"active_seconds": seconds})  # fmt: skip
+        assert timed.status_code == 204
+        body = {"decision": decision, "notes": "Check the balance."}
+        done = await http.post(f"/api/v1/approvals/{approval}/decision", headers=headers, json=body)
+        assert done.status_code == 200, done.text
+
+    await decide(reviewer, "intake_review", "approve", 40)
+    await decide(attorney, "attorney_pre_demand_review", "request_changes", 30)
+    await decide(attorney, "attorney_pre_demand_review", "approve", 20)
+    await until(env, reviewer, case, lambda p: p["stage"] == "pre_suit_collection")
+
+    stats = (await http.get("/api/v1/stats/agents?days=7", headers=reviewer)).json()
+    rates = {a["rule"]: a for a in stats["approvals"]}
+    intake, pre_demand = rates["lifecycle.approval.intake_review"], rates[
+        "lifecycle.approval.pre_demand"]  # fmt: skip
+    assert (intake["decided"], intake["approved"], intake["approval_rate"]) == (1, 1, 1.0)
+    assert (pre_demand["decided"], pre_demand["approved"], pre_demand["changes_requested"]) == (
+        2, 1, 1)  # fmt: skip
+    assert pre_demand["approval_rate"] == 0.5
+    assert intake["median_active_review_seconds"] == 40 and pre_demand["reviews_tracked"] == 2
+    assert pre_demand["by_workflow_version"][0]["approval_rate"] == 0.5
+
+    [checklist] = [r for r in stats["runs_by_agent"] if r["agent"] == "pre_demand_checklist"]
+    assert (checklist["runs"], checklist["completed"], checklist["failed"]) == (2, 2, 0)
+    assert checklist["success_rate"] == 1.0
+    assert sum(d["completed"] for d in stats["runs_by_day"]) >= 2
+    steps = {s["step"]: s for s in stats["steps"]}
+    assert steps["pre_demand_checklist"]["runs"] == 2
+    assert stats["oversight"]["by_type"]["Changes requested"] == 1
+    assert stats["oversight"]["interventions"] == 1 and stats["oversight"]["decisions"] == 3
+    assert set(rates) == {"lifecycle.approval.intake_review", "lifecycle.approval.pre_demand"}
+    assert stats["cost"]["active_review_seconds"] == 90
+    assert stats["cost"]["approval_wait_seconds"] >= 0 and stats["cost"]["money"] is None
+    assert stats["waiting"]["approvals"] == 0
+
+    # Only one workflow version ran; asking for another one shows nothing from it.
+    other = (await http.get("/api/v1/stats/agents?workflow_version=99", headers=reviewer)).json()
+    assert other["approvals"] == [] and other["steps"] == []
+    await env["client"].get_workflow_handle(f"lifecycle-{case}").terminate("test done")
