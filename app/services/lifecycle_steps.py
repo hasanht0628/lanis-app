@@ -40,7 +40,7 @@ from app.documents.case_data import build_case_data, case_timezone, local_date
 from app.integrations import adapter_for
 from app.lifecycle.catalog import CHECKS, DOCUMENT_RELEASE_OPERATIONS, INTEGRATIONS, TEMPLATES
 from app.rules.repository import load_rule_set
-from app.services import deadlines
+from app.services import deadlines, disputes
 from app.services.document_approvals import (
     APPROVED_ONCE,
     approval_class,
@@ -101,6 +101,10 @@ async def run_check(db: Database, params: StepInput) -> StepResult:
             result = await _intake_outcome(session, params)
         elif params.name == "scrub_freshness":
             result = await _scrub_freshness(session, params)
+        elif params.name == "dispute_response":
+            result = await disputes.choose_response(session, params)
+        elif params.name == "open_disputes":
+            result = await disputes.open_disputes(session, params)
         else:
             result = await _pre_print(session, params)
     assert result.outcome in CHECKS[params.name].outcomes
@@ -190,8 +194,15 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
         raise ConfigurationError(f"Unknown integration {key}")
     idempotency_key = str(params.task_id)
     store = object_store(settings)
+    vendor_provider, vendor_operation = params.provider, params.name
     async with db.session() as session:
-        integration = await _integration(session, params.provider, settings)
+        document: Document | None = None
+        if params.name == "deliver_document":
+            # D51: the channel comes from the firm rule; mail is the only one built.
+            document = await _document_from_step(session, params, params.params["document_step"])
+            channel = await _delivery_channel(session, document)
+            vendor_provider, vendor_operation = DELIVERY_VENDORS[channel]
+        integration = await _integration(session, vendor_provider, settings)
         done = await session.scalar(
             select(IntegrationOperation).where(
                 IntegrationOperation.integration_id == integration.id,
@@ -208,28 +219,33 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
             "case_id": str(case.id),
             # Dev-only steering of the fake vendors (synthetic data).
             "fake_outcome": ((account.extra_data or {}).get("fake_vendor") or {}).get(
-                params.provider
+                vendor_provider
             ),
         }
-        document: Document | None = None
         if params.name in DOCUMENT_RELEASE_OPERATIONS:
-            document = await _document_from_step(session, params, params.params["document_step"])
+            if document is None:
+                document = await _document_from_step(
+                    session, params, params.params["document_step"]
+                )
             # D28: whatever the playbook says, only the latest approved version, unchanged, with
             # its approval pinned to this sha256 (or covered, for approved_once) leaves the firm.
             await require_releasable(session, settings, document, params.plan_id)
-        if params.name == "mail_letter":
+        if vendor_operation == "mail_letter":
             assert document is not None
             stale = await _letter_date_passed(session, case.id, document, now=params.as_of)
             if stale is not None:  # nothing mailed; the workflow regenerates the letter
                 return StepResult(outcome="letter_date_passed", detail=stale)
             request["document_id"] = str(document.id)
-        adapter = adapter_for(params.provider, settings)
-        vendor = await adapter.call(params.name, request, idempotency_key=idempotency_key)
+            request["enclosure_ids"] = [
+                e["document_id"] for e in await _enclosures(session, document)
+            ]
+        adapter = adapter_for(vendor_provider, settings)
+        vendor = await adapter.call(vendor_operation, request, idempotency_key=idempotency_key)
 
         operation = IntegrationOperation(
             integration_id=integration.id,
             case_id=case.id,
-            operation_type=params.name,
+            operation_type=vendor_operation,
             idempotency_key=idempotency_key,
             status="succeeded",
             external_operation_id=vendor.external_id,
@@ -269,12 +285,17 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
             )
             refs["document_id"] = str(document.id)
             detail = f"filed via {params.provider} ({vendor.external_id})"
-        else:  # mail_letter
+        else:  # mail_letter, or deliver_document by mail
             assert document is not None
-            refs |= await _record_mailing(session, params, case, document, operation, vendor)
-            detail = f"mailed via {params.provider} ({vendor.external_id})"
+            refs |= await _record_mailing(
+                session, params, case, document, operation, vendor, provider=vendor_provider
+            )
+            detail = f"mailed via {vendor_provider} ({vendor.external_id})"
 
-        result = StepResult(outcome=vendor.outcome, detail=detail, refs=refs)
+        outcome = vendor.outcome
+        if params.name == "deliver_document":
+            outcome = "delivered" if vendor.outcome == "mailed" else vendor.outcome
+        result = StepResult(outcome=outcome, detail=detail, refs=refs)
         response_key, _ = await store.put_text(
             "vendor-responses",
             json.dumps({"response": vendor.response, "step_result": result.model_dump()}),
@@ -285,11 +306,34 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
     log.info(
         "integration.called",
         case_id=str(params.case_id),
-        provider=params.provider,
-        operation=params.name,
+        provider=vendor_provider,
+        operation=vendor_operation,
         outcome=vendor.outcome,
     )
     return result
+
+
+# Delivery channel -> (vendor provider, operation). Email is designed, not built (D51, O30).
+DELIVERY_VENDORS = {"mail": ("print_vendor", "mail_letter")}
+
+
+async def _delivery_channel(session: AsyncSession, document: Document) -> str:
+    """The channel the firm rule `documents.delivery` picks for this document's template."""
+    rule = (await load_rule_set(session)).get("documents.delivery")
+    if rule is None:
+        raise ConfigurationError("No firm rule documents.delivery in force")
+    by_template = rule.parameters.get("by_template") or {}
+    channels = by_template.get(document.document_type) or rule.parameters.get("default") or []
+    for channel in channels:
+        if channel == "email" and not rule.parameters.get("email_enabled"):
+            continue  # not built: fall back to the next channel (mail)
+        if channel in DELIVERY_VENDORS:
+            return str(channel)
+    raise ConfigurationError(f"{rule.ref}: no deliverable channel for {document.document_type}")
+
+
+async def _enclosures(session: AsyncSession, document: Document) -> list[dict[str, Any]]:
+    return list((await _generated_event(session, document)).get("enclosures") or [])
 
 
 async def _document_from_step(session: AsyncSession, params: StepInput, step: str) -> Document:
@@ -320,8 +364,12 @@ async def _record_mailing(
     document: Document,
     operation: IntegrationOperation,
     vendor: Any,
+    *,
+    provider: str | None = None,
 ) -> dict[str, str]:
     recipient = {"role": "consumer", "channel": "mail", "address": "address on file"}
+    generated = await _generated_event(session, document)
+    enclosures = [UUID(e["document_id"]) for e in generated.get("enclosures") or []]
     communication = Communication(
         case_id=case.id,
         channel="mail",
@@ -329,7 +377,7 @@ async def _record_mailing(
         subject=document.title,
         content_storage_key=document.storage_key,
         recipients_snapshot=[recipient],
-        attachment_document_ids=[document.id],
+        attachment_document_ids=[document.id, *enclosures],  # the letter + what it encloses
         status="sent",
         occurred_at=func.now(),
     )
@@ -340,7 +388,7 @@ async def _record_mailing(
             communication_id=communication.id,
             recipient_snapshot=recipient,
             integration_operation_id=operation.id,
-            provider=params.provider,
+            provider=provider or params.provider,
             provider_job_id=vendor.external_id,
             idempotency_key=str(params.task_id),
             status="submitted",
@@ -357,6 +405,15 @@ async def _record_mailing(
                 "communication_id": str(communication.id),
                 "document_id": str(document.id),
                 "provider_job_id": vendor.external_id,
+                "template": document.document_type,
+                "channel": "mail",
+                "enclosure_ids": [str(e) for e in enclosures],
+                # a dispute response says which dispute it answers (docs/disputes.md)
+                **(
+                    {"answers_event_id": generated["answers_event_id"]}
+                    if generated.get("answers_event_id")
+                    else {}
+                ),
             },
             actor_type="vendor",
             correlation=params.task_id,
@@ -383,10 +440,14 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
     `approved`, linked to the covering case approval; any other class -> `draft` (a
     document_approval step asks a person). A rebuild of this step's earlier, not-final document
     becomes its next version and archives it (D17)."""
-    template_key = LEGACY_TEMPLATE_NAMES.get(params.name, params.name)
-    if template_key not in TEMPLATES:
-        raise ConfigurationError(f"Unknown template {params.name!r}")
     async with db.session() as session:
+        chosen: dict[str, Any] = {}
+        if params.params.get("templates"):  # D46: chosen at run time by an earlier step
+            template_key, chosen = await _chosen_template(session, params)
+        else:
+            template_key = LEGACY_TEMPLATE_NAMES.get(params.name, params.name)
+        if template_key not in TEMPLATES:
+            raise ConfigurationError(f"Unknown template {template_key!r}")
         existing = await session.scalar(
             select(Document).where(
                 Document.created_by_actor_type == "system",
@@ -415,8 +476,16 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
             if step
             else None
         )
+    choices = chosen.get("choices") or {}
+    subject = chosen.get("subject_event_id")
     built = await build_case_data(
-        db, params.case_id, template_key, as_of=as_of, plan_id=params.plan_id
+        db,
+        params.case_id,
+        template_key,
+        as_of=as_of,
+        plan_id=params.plan_id,
+        subject_event_id=UUID(subject) if subject else None,
+        choices=choices,
     )
     if approved and built.approval_id is None:
         raise PermanentBusinessError(
@@ -425,6 +494,12 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
     details: dict[str, Any] = {"rules": built.rules_used}
     if built.letter_date is not None:
         details["letter_date"] = built.letter_date.isoformat()
+    if built.validation_end_date is not None:  # kept so a later dispute's timeliness is a lookup
+        details["validation_end_date"] = built.validation_end_date.isoformat()
+    if subject:
+        details["answers_event_id"] = subject
+    if choices.get("enclosures"):  # D47: exactly which documents, versions and hashes
+        details["enclosures"] = choices["enclosures"]
     document = await generate_case_document(
         db,
         settings,
@@ -452,6 +527,40 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
         detail=f"{document.template} ({', '.join(built.rules_used) or 'no rules'})",
         refs=_document_refs(document.document_id, payload),
     )
+
+
+async def _chosen_template(session: AsyncSession, params: StepInput) -> tuple[str, dict[str, Any]]:
+    """D46: the template named by the most recent completed run of one of the `template_from`
+    steps in this plan (an attorney's `choices.response`, or a check's `template`)."""
+    allowed = list(params.params["templates"])
+    best: AgentTask | None = None
+    for step in params.params.get("template_from") or []:
+        task = await session.scalar(
+            select(AgentTask)
+            .where(
+                AgentTask.plan_id == params.plan_id,
+                AgentTask.input_refs["step"].astext == step,
+                AgentTask.status == "completed",
+            )
+            .order_by(AgentTask.completed_at.desc())
+            .limit(1)
+        )
+        refs = (task.result_refs or {}) if task else {}
+        if task is None or not (
+            (refs.get("choices") or {}).get("response") or refs.get("template")
+        ):
+            continue
+        if best is None or (task.completed_at or task.created_at) > (
+            best.completed_at or best.created_at
+        ):
+            best = task
+    if best is None:
+        raise PermanentBusinessError("No earlier step chose the template for this document")
+    refs = dict(best.result_refs or {})
+    template = (refs.get("choices") or {}).get("response") or refs.get("template")
+    if template not in allowed:
+        raise PermanentBusinessError(f"Chosen template {template!r} is not one of {allowed}")
+    return str(template), refs
 
 
 async def _generated_event(session: AsyncSession, document: Document) -> dict[str, Any]:
@@ -492,6 +601,11 @@ async def _letter_date_passed(
 
 
 async def run_action(db: Database, params: StepInput) -> StepResult:
+    if params.name in ("classify_dispute_hold", "release_dispute_holds"):
+        async with db.session() as session:  # deterministic, by the disputes.* rules
+            if params.name == "classify_dispute_hold":
+                return await disputes.classify_dispute_hold(session, params)
+            return await disputes.release_dispute_holds(session, params)
     if params.name != "release_hold":
         raise ConfigurationError(f"Unknown action {params.name!r}")
     hold_type = params.params["hold_type"]

@@ -284,6 +284,19 @@ happened since the deadline's counting start counts at once; a routing hold inte
 deadline is always closed (cancelled or completed). A dated event reported after its deadline ran
 out, but dated before it, escalates (D33). Plan and answers: [events_and_deadlines.md](events_and_deadlines.md).
 
+**Disputes** (side stage `dispute_response`, plan and answers in [disputes.md](disputes.md)): a
+reported `dispute_received` / `original_creditor_request` (dated; `details`: channel, what is
+disputed) opens `dispute_pending` (all collection stopped). A **verified** report routes the case
+into the side stage and records where it was; the stage classifies it by rule (timely = written
+and received by the validation end date stored on the mailed L01; a late or oral one gets the
+narrower `dispute` hold), picks the letter (L03 for an original-creditor request, L04 with a
+cease on file, a possible L18 when already answered - the attorney decides - else L02), the
+attorney confirms it and picks the enclosures (`make decide ... choices='{...}'`), the letter is
+built, approved as its class requires, **delivered** (mail) with its enclosures, the holds are
+released and the case **returns** to the step it was on, which runs again. After a dispute the
+45-day pre-suit clock restarts from the response mailing (D43). Account documents are attached with
+`make doc-attach` and listed with `make doc-list`.
+
 **Deadline math** (`app/lifecycle/calendar.py`, one function for every count, including the Reg F
 validation end date): counting choices are rule data (`count`, `start_day`, `roll_forward`,
 `mail_service_extra_days`, `takes_effect`, `calendar`); holiday calendars are versioned rules
@@ -422,6 +435,10 @@ make doc-show document=<id> by=attorney@example.com   # write the PDF to .data/r
 make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
 make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."
 make case-event case=<case> event=<dated event> by=<email> occurred_on=2026-11-20   # dated events
+make case-event case=SYN-00002 event=dispute_received by=operator@example.com occurred_on=2026-11-20 details='{"channel": "mail", "disputes": ["amount"]}'
+make doc-attach case=SYN-00002 file=agreement.pdf kind=agreement title="Loan agreement" by=reviewer@example.com
+make doc-list case=SYN-00002
+make decide approval=<id> decision=approve reviewer=attorney@example.com choices='{"response": "L02", "enclosures": ["<doc id>"]}'
 make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
 make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
 ```

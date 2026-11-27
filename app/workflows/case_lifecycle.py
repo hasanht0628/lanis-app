@@ -133,6 +133,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         # holds / interrupts / waiting
         self._interrupt: Target | None = None
         self._interrupt_reason: str | None = None
+        self._interrupt_returns = False  # the routing hold's side stage ends with `return`
+        self._return_to: Target | None = None  # where `return` goes (D43)
         self._holds_version = 0
         self._blocked_by: list[str] = []
         self._waiting_until: Any = None
@@ -221,6 +223,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                     source_reference=event.source_reference,
                     occurred_on=event.occurred_on,
                     note=event.note,
+                    details=event.details,
                 ),
                 **ACTIVITY,
             )
@@ -272,10 +275,16 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         )
         self._holds_version += 1
         if hold_spec.on_open is not None and self._state != "ended":
-            self._interrupt = parse_transition(
-                hold_spec.on_open, spec, self._stage or spec.start_stage, None
-            )
-            self._interrupt_reason = f"{hold_type} hold opened ({event.event_type})"
+            route = parse_transition(hold_spec.on_open, spec, self._stage or spec.start_stage, None)
+            if hold_spec.returns and (
+                (recorded is not None and not recorded.verified)  # D44: only verified reports
+                or self._stage == route.stage  # already in the side stage: it answers all
+            ):
+                route = None  # the hold is open (safer, D40); the case is not routed
+            if route is not None:
+                self._interrupt = route
+                self._interrupt_returns = hold_spec.returns
+                self._interrupt_reason = f"{hold_type} hold opened ({event.event_type})"
         if recorded is not None:
             self._prefer_late_escalation(spec, late_reason)
         return EventReported(
@@ -294,6 +303,9 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             raise ValueError("A person reporting an event must be named")
         if spec.events[event.event_type].dated and event.occurred_on is None:
             raise ValueError(f"{event.event_type} needs occurred_on (the date it happened)")
+        problems = spec.events[event.event_type].detail_problems(event.details)
+        if problems:
+            raise ValueError(f"{event.event_type}: " + "; ".join(problems))
 
     @workflow.update
     async def release_hold(self, request: ReleaseHoldInput) -> HoldReleased:
@@ -346,8 +358,10 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             target = parse_transition(request.target, spec, self._stage or spec.start_stage, None)
         except (ValueError, KeyError) as exc:
             raise ValueError(f"Invalid target {request.target!r}: {exc}") from None
-        if target.kind not in ("step", "end"):
-            raise ValueError("Resume to stage:<key>, step:<id> or end:<ending>")
+        if target.kind not in ("step", "end", "return"):
+            raise ValueError("Resume to stage:<key>, step:<id>, end:<ending> or return")
+        if target.kind == "return" and self._return_to is None:
+            raise ValueError("There is no point to return to")
 
     # ------------------------------------------------------------ main loop
 
@@ -369,6 +383,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         self._feedback = params.feedback
         self._last_reviewer_id = params.last_reviewer_id
         self._steps_run = params.steps_run
+        if params.return_stage and params.return_step:
+            self._return_to = Target("step", stage=params.return_stage, step=params.return_step)
         if params.stage and params.step:  # continued-as-new
             self._stage = params.stage
             target = Target("step", stage=params.stage, step=params.step)
@@ -394,6 +410,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             if hold_spec is not None and hold_spec.on_open is not None:
                 start = self._spec.start_stage
                 self._interrupt = parse_transition(hold_spec.on_open, self._spec, start, None)
+                self._interrupt_returns = hold_spec.returns
                 self._interrupt_reason = f"{hold.hold_type} hold opened at intake"
                 return
 
@@ -403,9 +420,22 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         escalation_reason = ""
         while True:
             if self._interrupt is not None:
+                # A returning hold remembers where the case was (the step to run next, or the
+                # one it interrupted, which runs again); any other routing drops that point.
+                if self._interrupt_returns and target.kind == "step":
+                    self._return_to = target
+                elif not self._interrupt_returns:
+                    self._return_to = None
                 target, self._interrupt = self._interrupt, None
+                self._interrupt_returns = False
                 escalation_reason = self._interrupt_reason or "a hold routed the case"
                 self._interrupt_reason = None
+            if target.kind == "return":
+                if self._return_to is None:
+                    escalation_reason = "`return` with no point to return to"
+                    target = Target("escalate")
+                else:
+                    target, self._return_to = self._return_to, None
             if target.kind == "end":
                 assert target.name is not None
                 return await self._end(target.name)
@@ -426,6 +456,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                             "feedback": self._feedback,
                             "last_reviewer_id": self._last_reviewer_id,
                             "steps_run": self._steps_run,
+                            "return_stage": self._return_to.stage if self._return_to else None,
+                            "return_step": self._return_to.step if self._return_to else None,
                         }
                     )
                 )
@@ -599,7 +631,18 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 # as_of = when the gate let the step run (not when the task was created: a hold can
                 # block the gate for days). Deterministic on replay; same value on activity retries.
                 StepInput(
-                    **common, name=step.template or "", params=step.params, as_of=workflow.now()
+                    **common,
+                    name=step.template or "",
+                    params={
+                        **step.params,
+                        # D46: chosen at run time from an earlier step's result
+                        **(
+                            {"templates": step.templates, "template_from": step.template_from}
+                            if step.templates
+                            else {}
+                        ),
+                    },
+                    as_of=workflow.now(),
                 ),
                 **ACTIVITY,
             )
@@ -635,6 +678,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 rule_key=step.approval_rule or "",
                 title=step.title,
                 context_task_id=self._previous_task_id,
+                choices=step.choices,
             ),
             **ACTIVITY,
         )
@@ -743,6 +787,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             return
         previous = self._interrupt_reason if self._interrupt is not None else None
         self._interrupt = parse_transition("escalate", spec, self._stage or spec.start_stage, None)
+        self._interrupt_returns = False
         self._interrupt_reason = late_reason if not previous else f"{late_reason}; {previous}"
 
     def _seen_since(

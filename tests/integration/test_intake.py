@@ -106,7 +106,10 @@ async def test_holds_and_decision_events(intake_run: dict[str, Any]) -> None:
     assert by_case["NPF-003375429"][0] == "deceased"
     assert by_case["NPF-000508218"][:2] == ("dispute", ["file_lawsuit", "default_judgment"])
     assert by_case["NPF-002714842"][:2] == ("media_missing", ["file_lawsuit"])
-    assert by_case["NPF-001697483"][:2] == ("represented_by_attorney", ["contact_consumer"])
+    assert by_case["NPF-001697483"][:2] == (
+        "represented_by_attorney",
+        ["contact_consumer", "send_dispute_response"],
+    )
 
     event = await fetch(
         name,

@@ -128,7 +128,19 @@ def test_checklist_outcome_is_computed_by_code() -> None:
     assert result().outcome() == "issues_found"
 
 
-@pytest.mark.parametrize("provider_operation", sorted(INTEGRATIONS))
+# `delivery` is not a vendor: it routes to the vendor of the channel the firm rule picks.
+VENDOR_INTEGRATIONS = sorted(k for k in INTEGRATIONS if k[0] != "delivery")
+
+
+def test_every_delivery_channel_has_a_vendor() -> None:
+    from app.integrations.fakes import FAKE_ADAPTERS
+    from app.services.lifecycle_steps import DELIVERY_VENDORS
+
+    for provider, operation in DELIVERY_VENDORS.values():
+        assert (provider, operation) in INTEGRATIONS and provider in FAKE_ADAPTERS
+
+
+@pytest.mark.parametrize("provider_operation", VENDOR_INTEGRATIONS)
 def test_fake_vendors_only_return_declared_outcomes(provider_operation: tuple[str, str]) -> None:
     import asyncio
 

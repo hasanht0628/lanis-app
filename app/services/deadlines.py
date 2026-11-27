@@ -79,9 +79,12 @@ async def _open(
     rule = rules.get(rule_key)
     if rule is None or rule.enforcement_type != "deadline_check":
         raise ConfigurationError(f"No deadline rule {rule_key!r} in force")
-    from_event = rule.parameters.get("from_event")
-    if not from_event:
+    configured = rule.parameters.get("from_event")
+    if not configured:
         raise ConfigurationError(f"{rule.ref}: a deadline rule needs from_event")
+    # One event type, or a list: counting starts at the LATEST of them (e.g. D43: the later of
+    # the notice mailing and a dispute response mailing).
+    from_events = [configured] if isinstance(configured, str) else list(configured)
     # A reported event with verified:false (a vendor return nobody has confirmed) does not start
     # the clock. System events such as validation_notice.mailed have no such flag and still do.
     verified = CaseEvent.payload["verified"].astext
@@ -89,14 +92,16 @@ async def _open(
         select(CaseEvent)
         .where(
             CaseEvent.case_id == case_id,
-            CaseEvent.event_type == from_event,
+            CaseEvent.event_type.in_(from_events),
             or_(verified.is_(None), verified != "false"),
         )
         .order_by(CaseEvent.occurred_at.desc(), CaseEvent.recorded_at.desc())
         .limit(1)
     )
     if source is None:
-        raise PermanentBusinessError(f"No verified {from_event} event to count {rule.ref} from")
+        names = " / ".join(from_events)
+        raise PermanentBusinessError(f"No verified {names} event to count {rule.ref} from")
+    from_event = source.event_type
     existing = await session.scalar(
         select(CaseDeadline).where(
             CaseDeadline.case_id == case_id,

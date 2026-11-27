@@ -37,9 +37,14 @@ async def report_event(
     user_id: UUID,
     note: str | None,
     occurred_on: date | None = None,  # dated events: the day it really happened
+    details: dict[str, Any] | None = None,  # the event's structured fields (channel, ...)
 ) -> Any:
     payload = ReportEventInput(
-        event_type=event_type, reported_by_user_id=user_id, note=note, occurred_on=occurred_on
+        event_type=event_type,
+        reported_by_user_id=user_id,
+        note=note,
+        occurred_on=occurred_on,
+        details=details or {},
     )
     return await _update(client, case_id, "report_event", payload)
 

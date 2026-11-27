@@ -169,7 +169,7 @@ rules:
     capability: file_lawsuit
     enforcement_type: deadline_check
     parameters:
-      from_event: validation_notice.mailed
+      from_event: [validation_notice.mailed, dispute_response.mailed] # the later one (D43)
       deadline_type: suit_earliest_date
       count:
         - {days: 45, unit: calendar_days}
@@ -329,4 +329,111 @@ rules:
       approver_roles: [attorney]
       signer: approver
       source: Owner decisions 2026-11-26 (D18, D27)
+      needs_attorney_confirmation: true
+
+  # ------------------------------------------------------------ disputes (piece 8, part 1)
+  # Owner decisions 2026-11-26 (docs/case_data_decisions.md D41-D51, plan docs/disputes.md).
+  # Sources are given from general knowledge; the 12 CFR 1006.38 paragraphs must be checked
+  # (For Yale, O27). Items with no known source are NOT rules here: they are Yale questions.
+  - rule_key: disputes.written_channels
+    description: Which channels make a dispute or request "in writing". Electronic channels the firm accepts count as written.
+    capability: respond_to_dispute
+    enforcement_type: require_evidence
+    parameters:
+      written: [mail, email, fax, portal]
+      oral: [phone, in_person]
+      source: 15 U.S.C. 1692g(b); 12 CFR 1006.38 (electronic disputes - paragraph to confirm)
+      needs_attorney_confirmation: true
+
+  - rule_key: disputes.timely
+    description: A dispute or original-creditor request is timely if it is in writing and received on or before the validation end date printed on the L01 that was mailed. No L01 mailed yet, or none with a stored end date - treated as timely (the stricter reading, D48).
+    capability: respond_to_dispute
+    enforcement_type: deadline_check
+    parameters:
+      end_date_from: validation_notice.mailed # the mailed L01's stored validation_end_date
+      when_unknown: timely
+      source: 15 U.S.C. 1692g(b); 12 CFR 1006.34(b)(5), 1006.38
+      needs_attorney_confirmation: true
+
+  - rule_key: disputes.stop_until_response
+    description: A timely written dispute or original-creditor request stops collection of the whole debt until the response is mailed (hold dispute_pending).
+    capability: respond_to_dispute
+    enforcement_type: require_evidence
+    parameters:
+      hold: dispute_pending
+      scope: whole_debt
+      until: response_mailed
+      source: 15 U.S.C. 1692g(b); 12 CFR 1006.38(d)(2)
+      needs_attorney_confirmation: true
+
+  - rule_key: disputes.late_or_oral
+    description: A late or oral dispute is still answered; until then the case may not be sued or a judgment taken (dispute_pending is swapped for the dispute hold). Firm policy - see O27.
+    capability: respond_to_dispute
+    enforcement_type: require_evidence
+    parameters:
+      hold: dispute
+      replaces: dispute_pending
+      source: 15 U.S.C. 1692g(b) (the stop covers timely written disputes only); answering late or oral disputes is firm policy - no source (O27)
+      needs_attorney_confirmation: true
+
+  - rule_key: disputes.response
+    description: Which letter answers a dispute. Original-creditor request - L03; an active cease-and-desist hold - L04; an earlier dispute already answered with L02 / L04 - the attorney chooses L18 (nothing new and material) or L02; otherwise L02.
+    capability: respond_to_dispute
+    enforcement_type: require_approval
+    parameters:
+      original_creditor_request: L03
+      cease_on_file: L04
+      already_answered_with: [L02, L04]
+      duplicate: L18
+      default: L02
+      needs_enclosures: [L02, L04]
+      source: 15 U.S.C. 1692g(b); 15 U.S.C. 1692c(c) (L04); 12 CFR 1006.38(d)(2)(ii) (duplicative disputes, L18)
+      needs_attorney_confirmation: true
+
+  - rule_key: disputes.approval.response
+    description: An attorney confirms the dispute response (L18 or L02 for a possible duplicate), picks the enclosures and may add an answer to the specific issues.
+    capability: respond_to_dispute
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review
+      approver_roles: [attorney]
+
+  - rule_key: disputes.release_on_mailing
+    description: The dispute holds of an answered dispute are released by the system once its response is mailed.
+    capability: respond_to_dispute
+    enforcement_type: require_evidence
+    parameters:
+      holds: [dispute_pending, dispute]
+      after_event: dispute_response.mailed
+      source: 15 U.S.C. 1692g(b) ("until ... a copy ... is mailed")
+      needs_attorney_confirmation: true
+
+  # ------------------------------------------------------------ letters (P7, P8) and delivery
+  - rule_key: documents.letter.signer
+    description: Letters (other than L01) are signed by the firm, with no title (P7, D50).
+    capability: generate_document
+    enforcement_type: require_evidence
+    parameters:
+      signer: firm
+      source: Owner decision 2026-11-26 (D50) - firm policy, O29
+      needs_attorney_confirmation: true
+
+  - rule_key: documents.letter.mini_miranda
+    description: Letters after the validation notice are subsequent communications and carry the short debt-collector statement (P8, D50). The wording needs Yale before production use (O29).
+    capability: generate_document
+    enforcement_type: require_evidence
+    parameters:
+      full_statement: false
+      source: 15 U.S.C. 1692e(11)
+      needs_attorney_confirmation: true
+
+  - rule_key: documents.delivery
+    description: How a document is delivered. Mail only for now; email is designed but not built (needs recorded consent, a rule allowing it for the letter type, and a bounce falls back to mail - 12 CFR 1006.42, O30).
+    capability: send_document
+    enforcement_type: require_evidence
+    parameters:
+      default: [mail]
+      by_template: {}
+      email_enabled: false
+      source: Owner decision 2026-11-26 (D51); 12 CFR 1006.42 for email (O30)
       needs_attorney_confirmation: true

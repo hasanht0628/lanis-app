@@ -14,6 +14,7 @@ approval's hash, and the document's status follows the decision in the same tran
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -30,9 +31,10 @@ from app.core.errors import (
     PermanentBusinessError,
     PermissionDeniedError,
 )
-from app.db.models import AgentPlan, Approval, Case, CaseEvent, User
+from app.db.models import AgentPlan, AgentTask, Approval, Case, CaseEvent, User
 from app.db.session import Database
 from app.rules.repository import load_rule_set
+from app.services.disputes import CHOICES_SPEC, check_choices, subject_refs
 from app.services.document_approvals import (
     apply_document_decision,
     approval_task,
@@ -161,6 +163,15 @@ async def record_decision(
             if approval.target_type == "document"
             else None
         )
+        # D45: an approval step that asks for structured choices gets them checked and stored.
+        choices = None
+        spec = refs.get("choices_spec")
+        if spec and status == "approved":
+            if spec != CHOICES_SPEC or task is None:
+                raise ConflictError(f"Unknown choices {spec!r}")
+            choices = await check_choices(session, settings, task, params.choices)
+        elif params.choices and not spec:
+            raise ConflictError("This approval takes no choices")
         try:
             await session.execute(
                 update(Approval)
@@ -174,6 +185,23 @@ async def record_decision(
             )
             if document is not None:
                 await apply_document_decision(session, approval, document, status)
+            if choices is not None and task is not None:
+                context = (
+                    await session.get(AgentTask, UUID(refs["context_task_id"]))
+                    if refs.get("context_task_id")
+                    else None
+                )
+                await session.execute(
+                    update(AgentTask)
+                    .where(AgentTask.id == task.id)
+                    .values(
+                        result_refs={
+                            **refs,
+                            "choices": choices,
+                            **subject_refs((context.result_refs or {}) if context else {}),
+                        }
+                    )
+                )
             session.add(
                 CaseEvent(
                     case_id=approval.case_id,
@@ -190,6 +218,7 @@ async def record_decision(
                             if document is not None
                             else {}
                         ),
+                        **({"choices": choices} if choices is not None else {}),
                     },
                 )
             )
@@ -214,6 +243,7 @@ async def submit_decision(
     reviewer_user_id: UUID,
     decision: Decision,
     notes: str | None,
+    choices: dict[str, Any] | None = None,
 ) -> DecisionRecorded:
     workflow_id = await workflow_for_approval(db, approval_id)
     handle = client.get_workflow_handle(workflow_id)
@@ -225,6 +255,7 @@ async def submit_decision(
                 reviewer_user_id=reviewer_user_id,
                 decision=decision,
                 notes=notes,
+                choices=choices,
             ),
             result_type=DecisionRecorded,
         )

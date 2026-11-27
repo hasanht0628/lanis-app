@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Awaitable
 from datetime import date
@@ -201,6 +202,7 @@ async def main(args: argparse.Namespace) -> int:
                     user_id=by,
                     note=args.note,
                     occurred_on=date.fromisoformat(args.occurred_on) if args.occurred_on else None,
+                    details=json.loads(args.details) if args.details else {},
                 )
             )
         if args.command == "release":
@@ -231,6 +233,9 @@ if __name__ == "__main__":
     event.add_argument("case")
     event.add_argument("event")
     event.add_argument("--occurred-on", default=None, help="YYYY-MM-DD it happened (dated events)")
+    event.add_argument(
+        "--details", default=None, help='JSON, e.g. {"channel": "mail", "disputes": ["amount"]}'
+    )
     release = sub.add_parser("release")
     release.add_argument("case")
     release.add_argument("hold")

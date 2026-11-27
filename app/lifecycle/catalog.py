@@ -37,6 +37,15 @@ CHECKS: dict[str, Block] = {
         "Notice pre-print checks: name + full address, balance > 0, creditor, scrubs complete.",
         ("pass", "fail"),
     ),
+    "dispute_response": Block(
+        "Which letter answers the open dispute (rule disputes.response): L03 needs no attorney "
+        "choice (staff); L02 / L04 / a possible L18 need the attorney (enclosures, nothing new).",
+        ("staff", "attorney"),
+    ),
+    "open_disputes": Block(
+        "Is another verified dispute or original-creditor request still unanswered?",
+        ("more", "none"),
+    ),
 }
 
 # Integrations: (provider, operation). Local/test environments use fake adapters
@@ -55,6 +64,12 @@ INTEGRATIONS: dict[tuple[str, str], Block] = {
         "date only; later -> `letter_date_passed` (nothing mailed, regenerate it).",
         ("mailed", "letter_date_passed"),
     ),
+    # Delivers a generated document (and its enclosures) by the channel the firm rule
+    # `documents.delivery` picks: mail now (print vendor); email designed only (D51, O30).
+    ("delivery", "deliver_document"): Block(
+        "Deliver a generated document by the channel the firm rules choose (mail now).",
+        ("delivered", "letter_date_passed"),
+    ),
     # Stub until a real e-filing vendor exists (the fake files instantly).
     ("court_efile", "file_document"): Block(
         "File a generated court document (e-filing).",
@@ -65,7 +80,9 @@ INTEGRATIONS: dict[tuple[str, str], Block] = {
 # Integration operations that send a generated document out of the firm. They name the document
 # step in `params.document_step`; the definition must approve it first (document_approval), and
 # the code re-checks the approval before the vendor call (decision D28).
-DOCUMENT_RELEASE_OPERATIONS: frozenset[str] = frozenset({"mail_letter", "file_document"})
+DOCUMENT_RELEASE_OPERATIONS: frozenset[str] = frozenset(
+    {"mail_letter", "deliver_document", "file_document"}
+)
 
 # A document_approval step: the document's approval class decides who approves (firm rules).
 DOCUMENT_APPROVAL_OUTCOMES: tuple[str, ...] = (
@@ -89,6 +106,23 @@ APPROVAL_OUTCOMES: tuple[str, ...] = ("approved", "rejected", "changes_requested
 # Deterministic internal actions (app/services/lifecycle.py).
 ACTIONS: dict[str, Block] = {
     "release_hold": Block("Release the case's active hold(s) of params.hold_type.", ("released",)),
+    "classify_dispute_hold": Block(
+        "Classify the open dispute (timely? written?) by the dispute rules; a late or oral one "
+        "swaps dispute_pending for dispute. Nothing verified to answer -> not_verified / "
+        "nothing_open.",
+        ("kept", "downgraded", "not_verified", "nothing_open"),
+    ),
+    "release_dispute_holds": Block(
+        "Release the answered dispute's holds after its response was mailed "
+        "(rule disputes.release_on_mailing).",
+        ("released",),
+    ),
+}
+
+# Structured choices an approval step may carry (D45), checked when the decision is recorded.
+CHOICE_SPECS: dict[str, str] = {
+    "dispute_response": "response (one of the allowed letters), enclosures (this case's "
+    "account documents), answer (optional text)",
 }
 
 # Document templates a lifecycle may generate: keys of the firm's template package
@@ -96,6 +130,10 @@ ACTIONS: dict[str, Block] = {
 # is used). The case data is built from the database by app/documents/case_data.py.
 TEMPLATES: dict[str, str] = {
     "L01": "Validation notice (Reg F Model Form B-1)",
+    "L02": "Debt verification response",
+    "L03": "Original creditor information",
+    "L04": "Dispute response - cease communication account",
+    "L18": "Repeat dispute - already answered",
 }
 
 STEP_KINDS: tuple[str, ...] = (

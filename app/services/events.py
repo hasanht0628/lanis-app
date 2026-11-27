@@ -78,6 +78,7 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
                 "needs_verification": params.needs_verification,
                 "occurred_on": params.occurred_on.isoformat() if params.occurred_on else None,
                 "note": params.note,
+                "details": params.details,
                 "late_for_deadline": str(late.id) if late is not None else None,
             },
             actor_type=actor_type,

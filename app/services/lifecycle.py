@@ -357,6 +357,7 @@ async def request_approval(db: Database, params: RequestApprovalInput) -> UUID:
                         if params.context_task_id
                         else {}
                     ),
+                    **({"choices_spec": params.choices} if params.choices else {}),
                 },
             )
         )
