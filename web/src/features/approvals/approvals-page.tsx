@@ -72,6 +72,7 @@ function ApprovalRow({ approval: a }: { approval: ApprovalItem }) {
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium">{a.title}</span>
+            {a.kind === 'document' && <Badge variant="secondary">Document approval</Badge>}
             {a.status !== 'pending' && <StatusBadge value={a.status} />}
             {a.status === 'pending' &&
               (a.can_decide ? (
@@ -84,7 +85,13 @@ function ApprovalRow({ approval: a }: { approval: ApprovalItem }) {
             <span className="text-foreground font-mono">{a.case_number}</span> · {a.consumer_name} ·{' '}
             {a.client_name}
           </p>
-          {summary && <p className="text-muted-foreground truncate text-sm">{summary}</p>}
+          {a.document ? (
+            <p className="text-muted-foreground truncate text-sm">
+              {a.document.title} · {a.document.source_type ?? a.document.document_type}
+            </p>
+          ) : (
+            summary && <p className="text-muted-foreground truncate text-sm">{summary}</p>
+          )}
         </div>
         <div className="text-muted-foreground hidden shrink-0 text-right text-xs sm:block">
           {a.status === 'pending' ? `Requested ${timeAgo(a.requested_at)}` : `Decided ${timeAgo(a.decided_at)}`}

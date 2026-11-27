@@ -588,6 +588,27 @@
             ],
             "title": "Decided At"
           },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Sha256"
+          },
           "documents": {
             "items": {
               "$ref": "#/components/schemas/DocumentRef"
@@ -605,6 +626,14 @@
           "id": {
             "format": "uuid",
             "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "step",
+              "document"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "requested_at": {
@@ -688,6 +717,7 @@
         },
         "required": [
           "id",
+          "kind",
           "status",
           "case_id",
           "case_number",
@@ -759,9 +789,38 @@
             ],
             "title": "Decided At"
           },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "document_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Sha256"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "step",
+              "document"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "requested_at": {
@@ -834,6 +893,7 @@
         },
         "required": [
           "id",
+          "kind",
           "status",
           "case_id",
           "case_number",

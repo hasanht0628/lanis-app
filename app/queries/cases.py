@@ -331,12 +331,17 @@ async def _plans(session: AsyncSession, case_id: UUID) -> list[PlanView]:
             .order_by(AgentTask.created_at)
         )
     ).all()
-    approvals = {
-        a.target_id: a
-        for a in await session.scalars(
-            select(Approval).where(Approval.target_id.in_([t.id for t in tasks]))
+    # Step approvals target the task; document approvals target the document and the task
+    # records the approval id (document_approval steps).
+    by_id = {UUID(t.result_refs["approval_id"]): t.id for t in tasks
+             if (t.result_refs or {}).get("approval_id")}  # fmt: skip
+    approvals: dict[UUID, Approval] = {}
+    for approval in await session.scalars(
+        select(Approval).where(
+            or_(Approval.target_id.in_([t.id for t in tasks]), Approval.id.in_(list(by_id)))
         )
-    }
+    ):
+        approvals[by_id.get(approval.id, approval.target_id)] = approval
     by_plan: dict[UUID, list[StepView]] = {}
     for task in tasks:
         by_plan.setdefault(task.plan_id, []).append(_step(task, approvals.get(task.id)))  # type: ignore[arg-type]

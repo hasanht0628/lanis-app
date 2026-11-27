@@ -641,6 +641,9 @@ export interface components {
             consumer_name: string;
             /** Decided At */
             decided_at: string | null;
+            document?: components["schemas"]["DocumentRef"] | null;
+            /** Document Sha256 */
+            document_sha256?: string | null;
             /** Documents */
             documents: components["schemas"]["DocumentRef"][];
             /** Holds */
@@ -650,6 +653,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "step" | "document";
             /**
              * Requested At
              * Format: date-time
@@ -692,11 +700,19 @@ export interface components {
             consumer_name: string;
             /** Decided At */
             decided_at: string | null;
+            document?: components["schemas"]["DocumentRef"] | null;
+            /** Document Sha256 */
+            document_sha256?: string | null;
             /**
              * Id
              * Format: uuid
              */
             id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "step" | "document";
             /**
              * Requested At
              * Format: date-time

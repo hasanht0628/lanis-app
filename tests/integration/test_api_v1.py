@@ -223,15 +223,11 @@ async def test_an_escalated_case_is_listed_and_resumed_by_an_attorney(env: dict[
     http = env["http"]
     attorney = await sign_in(env, "attorney@example.com")
     operator = await sign_in(env, "operator@example.com")
-    # A later intake decision whose numbers do not reconcile -> the notice step escalates.
-    target = (await fetch(env, "SELECT id FROM cases WHERE case_number = 'SYN-00004'"))[0]["id"]
-    [latest] = await fetch(env, "SELECT payload FROM case_events WHERE case_id = $1 AND "
-                                "event_type = 'intake.decision'", target)  # fmt: skip
-    payload = json.loads(latest["payload"])
-    payload["facts"]["post_charge_off_interest"]["amount"] = "25.00"
-    insert = ("INSERT INTO case_events (case_id, event_type, actor_type, payload) "
-              "VALUES ($1, 'intake.decision', 'system', $2)")  # fmt: skip
-    await fetch(env, insert, target, json.dumps(payload))
+    # Reported itemization figures that do not reconcile with the current balance -> the case
+    # data builder refuses the notice and the lifecycle escalates (never prints a guessed amount).
+    await fetch(env, "UPDATE accounts SET extra_data = jsonb_set(extra_data, "
+                     "'{itemization,interest}', '\"25.00\"') WHERE id = (SELECT account_id "
+                     "FROM cases WHERE case_number = 'SYN-00004')")  # fmt: skip
     case = await start(env, "SYN-00004")
     progress = await until(env, operator, case, lambda p: p["state"] == "awaiting_approval")
     await http.post(f"/api/v1/approvals/{progress['pending_approval_id']}/decision",
@@ -261,3 +257,59 @@ async def test_an_escalated_case_is_listed_and_resumed_by_an_attorney(env: dict[
                 break
             await asyncio.sleep(0.2)
     assert (await http.get("/api/v1/attention", headers=operator)).json() == []
+
+
+# ---------------------------------------------------------------- document approvals
+
+
+async def test_a_document_approval_shows_the_exact_pdf_to_approve(env: dict[str, Any]) -> None:
+    """Per-document approvals (app/services/document_approvals.py) target the document, not
+    the task; the inbox and the case page still find the step and who may decide."""
+    from datetime import UTC, datetime
+
+    from app.documents.case_data import build_case_data
+    from app.services.documents import generate_case_document
+
+    http = env["http"]
+    reviewer = await sign_in(env, "reviewer@example.com")
+    operator = await sign_in(env, "operator@example.com")
+    target = (await fetch(env, "SELECT id FROM cases WHERE case_number = 'SYN-00001'"))[0]["id"]
+    as_of = datetime.now(UTC)  # firm rules apply as in force at this moment
+    built = await build_case_data(env["db"], target, "L01", as_of=as_of)
+    made = await generate_case_document(
+        env["db"], env["settings"], case_id=target, template_key="L01", data=built.data,
+        parts=built.parts, as_of=as_of,
+    )  # fmt: skip
+    [document] = await fetch(env, "SELECT sha256 FROM documents WHERE id = $1", made.document_id)
+    # What the document_approval step records (request_document_approval).
+    [approval] = await fetch(
+        env,
+        "INSERT INTO approvals (case_id, approval_type, target_type, target_id, "
+        "target_document_id, target_hash, status, request_summary) VALUES ($1, 'document_review', "
+        "'document', $2, $2, $3, 'pending', 'Approve the letter') RETURNING id",
+        target, made.document_id, document["sha256"],
+    )  # fmt: skip
+    await fetch(
+        env,
+        "INSERT INTO agent_tasks (case_id, title, status, input_refs, result_refs) VALUES "
+        "($1, 'x/approve_letter: Approve the letter', 'waiting', $2, $3)",
+        target,
+        json.dumps({"stage": "x", "step": "approve_letter", "kind": "document_approval"}),
+        json.dumps({"approval_id": str(approval["id"]), "step": "Approve the letter",
+                    "approval_rule": "documents.approval.staff_send"}),
+    )  # fmt: skip
+
+    [item] = (await http.get("/api/v1/approvals", headers=reviewer)).json()
+    assert (item["kind"], item["title"], item["can_decide"]) == (
+        "document", "Approve the letter", True)  # fmt: skip
+    assert item["approver_roles"] == ["reviewer", "attorney"]
+    assert item["document"]["id"] == str(made.document_id)
+    assert item["document_sha256"] == document["sha256"]
+    assert (await http.get("/api/v1/approvals", headers=operator)).json()[0]["can_decide"] is False
+    detail = (await http.get(f"/api/v1/approvals/{approval['id']}", headers=reviewer)).json()
+    assert detail["document"]["document_type"] == "L01" and detail["checklist"] is None
+    pdf = await http.get(f"/api/v1/documents/{made.document_id}/file", headers=reviewer)
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+
+    case = await http.get(f"/api/v1/cases/{target}", headers=operator)
+    assert case.status_code == 200 and case.json()["documents"][0]["status"] == "draft"

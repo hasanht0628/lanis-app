@@ -10,7 +10,7 @@ import { DocumentsList } from '@/components/domain/documents-list'
 import { HoldsList } from '@/components/domain/holds-list'
 import { PageHeader } from '@/components/layout/page-header'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { formatDate, formatDateTime, formatMoney, humanize } from '@/lib/format'
 
 import { useApproval } from './api'
@@ -46,6 +46,21 @@ export function ApprovalDetailPage() {
 
       <div className="grid gap-6 lg:grid-cols-[1fr_22rem]">
         <div className="min-w-0 space-y-6">
+          {a.kind === 'document' && a.document && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Document to approve</CardTitle>
+                <CardDescription>
+                  Your decision applies to this exact PDF only (sha256{' '}
+                  <span className="font-mono">{a.document_sha256?.slice(0, 12)}</span>). If it is
+                  rebuilt, it needs a new approval.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <DocumentsList documents={[a.document]} />
+              </CardContent>
+            </Card>
+          )}
           <Card>
             <CardHeader>
               <CardTitle>Case at a glance</CardTitle>
@@ -65,18 +80,16 @@ export function ApprovalDetailPage() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>What the agent found</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {a.checklist ? (
+          {a.checklist && (
+            <Card>
+              <CardHeader>
+                <CardTitle>What the agent found</CardTitle>
+              </CardHeader>
+              <CardContent>
                 <ChecklistView checklist={a.checklist} />
-              ) : (
-                <p className="text-muted-foreground text-sm">No agent work behind this approval.</p>
-              )}
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          )}
 
           <Card>
             <CardHeader>
