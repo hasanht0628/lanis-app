@@ -32,7 +32,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.errors import ConfigurationError, ConflictError, NotFoundError, PermanentBusinessError
+from app.core.errors import (
+    ConfigurationError,
+    ConflictError,
+    NotFoundError,
+    PermanentBusinessError,
+    PermissionDeniedError,
+)
 from app.db.models import AgentTask, Approval, Case, CaseEvent, Document
 from app.db.session import Database
 from app.rules.repository import RuleSet, load_rule_set
@@ -268,9 +274,16 @@ async def request_document_approval(
 
 
 async def check_document_decision(
-    session: AsyncSession, settings: Settings | None, approval: Approval
+    session: AsyncSession,
+    settings: Settings | None,
+    approval: Approval,
+    *,
+    reviewer_user_id: UUID | None = None,
+    status: str | None = None,
 ) -> Document:
-    """Before a decision on a document approval: the document is still the one requested."""
+    """Before a decision on a document approval: the document is still the one requested, and a
+    court document that names its signing attorney is approved by that attorney (rule
+    documents.approval.attorney_signs `signer: approver`)."""
     document = await session.get(Document, approval.target_document_id)
     if document is None:
         raise NotFoundError(f"Document {approval.target_document_id} not found")
@@ -280,6 +293,18 @@ async def check_document_decision(
         raise ConflictError(f"Document {document.id}: stored file does not match its approval")
     if document.status != "review":
         raise ConflictError(f"Document {document.id} is {document.status}, not awaiting review")
+    if status == "approved" and reviewer_user_id is not None:
+        generated = await session.scalar(
+            select(CaseEvent.payload["signer_user_id"].astext).where(
+                CaseEvent.case_id == document.case_id,
+                CaseEvent.event_type == "document.generated",
+                CaseEvent.payload["document_id"].astext == str(document.id),
+            )
+        )
+        if generated and generated != str(reviewer_user_id):
+            raise PermissionDeniedError(
+                f"Document {document.id} names its signing attorney: only they may approve it"
+            )
     return document
 
 

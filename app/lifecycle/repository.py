@@ -69,7 +69,8 @@ async def sync_workflow_definitions(
     session: AsyncSession, files: list[tuple[str, WorkflowSpec]]
 ) -> WorkflowSyncReport:
     """Validate, then create new versions for changed definitions. Caller commits."""
-    rules = await load_rule_set(session)
+    # Validating configuration, not deciding a case: unconfirmed rules may be read here.
+    rules = await load_rule_set(session, enforce_confirmation=False)
     rule_keys = set(rules.rules)
     required_holds = {rule.hold for rule in rules.rules.values() if rule.hold}
     for source, spec in files:

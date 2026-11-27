@@ -27,6 +27,8 @@ rules:
     parameters:
       min_balance: "250.00"
       placeholder: true # PLACEHOLDER - replace with the firm's real minimum
+      source: Placeholder value - the firm's real figure is still to come
+      for_yale: [O22]
       outcome: REJECT
       reason: below_suit_minimum
 
@@ -42,6 +44,8 @@ rules:
       outcome: REJECT
       reason: time_barred
       needs_attorney_confirmation: true
+      source: Placeholder value - the firm's real figure is still to come
+      for_yale: [O21]
 
   - rule_key: intake.sol.client_calc_fallback
     description: In states without a firm SOL rule, the client's SOL calculation in the placement notes is used; if it shows the period has ended, the placement is rejected.
@@ -50,6 +54,8 @@ rules:
       outcome: REJECT
       reason: time_barred_per_client_calc
       needs_attorney_confirmation: true
+      source: Placeholder value - the firm's real figure is still to come
+      for_yale: [O21]
 
   # ------------------------------------------------------------ legal status of the consumer
   - rule_key: intake.bankruptcy
@@ -155,6 +161,20 @@ rules:
     parameters:
       approval_rule: lifecycle.approval.pre_demand
 
+  - rule_key: lifecycle.signoff.file_lawsuit
+    description: No lawsuit step without an approved attorney suit-readiness review in this plan.
+    capability: file_lawsuit
+    enforcement_type: require_approval
+    parameters:
+      approval_rule: litigation.approval.suit_readiness
+
+  - rule_key: lifecycle.signoff.default_judgment
+    description: No default-judgment document or filing without the named DMDC reviewer's approval in this plan (D22, D56).
+    capability: default_judgment
+    enforcement_type: require_approval
+    parameters:
+      approval_rule: litigation.approval.scra_review
+
   - rule_key: lifecycle.scrub.scra_max_age_pre_demand
     description: The SCRA result must be no older than this at the attorney pre-demand review.
     capability: send_validation_notice
@@ -163,6 +183,7 @@ rules:
       max_age_days: 30
       source: Collections lifecycle map (2023), stage 03
       needs_attorney_confirmation: true
+      for_yale: [O23]
 
   - rule_key: lifecycle.suit.earliest_after_notice
     description: Suit may not be filed until this many days after the validation notice was mailed.
@@ -178,6 +199,7 @@ rules:
       takes_effect: start_of_day # suit is allowed from the start of day 45, case time zone (D31)
       source: Collections lifecycle map (2023), stage 06
       needs_attorney_confirmation: true
+      for_yale: [O23, O28]
 
   # ------------------------------------------------------------ documents (case data builder)
   # Used by app/documents/case_data.py. Decided by the owner on 2026-11-25
@@ -190,6 +212,7 @@ rules:
       by_state: {OH: America/New_York}
       source: Owner decision 2026-11-25 (docs/case_data_decisions.md D5)
       needs_attorney_confirmation: true
+      for_yale: [O5]
 
   - rule_key: lifecycle.validation.itemization
     description: Reg F itemization on the validation notice (12 CFR 1006.34(b)(3), (c)(2)). Itemization date = charge-off date; the amount on that date and the interest, fees and payments since come from the client's reported figures plus later account transactions; they must reconcile with the current balance. Nothing reported = the notice is not built.
@@ -205,6 +228,7 @@ rules:
       reconcile_with_current_balance: true
       source: Owner decision 2026-11-25 (docs/case_data_decisions.md D1, D2)
       needs_attorney_confirmation: true
+      for_yale: [O5]
 
   - rule_key: lifecycle.validation.period_end
     description: End of the validation period printed on the notice (12 CFR 1006.34(b)(5), (c)(3)). Letter date + assumed receipt (business days, no Saturdays, Sundays or legal public holidays) + the period. No roll-forward. The notice must be mailed on its letter date.
@@ -220,6 +244,7 @@ rules:
       calendar: calendar.us_federal_holidays
       source: Owner decision 2026-11-25 (docs/case_data_decisions.md D3, D4); 12 CFR 1006.34(b)(5)
       needs_attorney_confirmation: true
+      for_yale: [O5]
 
   # ------------------------------------------------------------ document approvals (piece 6)
   # Who must approve each generated document before it is mailed or filed. Owner decisions
@@ -290,6 +315,7 @@ rules:
         MID02: attorney_signs
       source: Owner decisions 2026-11-26 (docs/document_approvals.md)
       needs_attorney_confirmation: true
+      for_yale: [O17]
 
   - rule_key: documents.approval.approved_once
     description: Template approved once by an attorney; each document is covered by an approval of its case (no per-document approval).
@@ -299,6 +325,7 @@ rules:
       covered_by: {L01: lifecycle.approval.pre_demand}
       source: Owner decisions 2026-11-25 (D14), 2026-11-26 (D27)
       needs_attorney_confirmation: true
+      for_yale: [O17]
 
   - rule_key: documents.approval.staff_send
     description: A reviewer or attorney approves each document (the exact PDF) before it is sent.
@@ -318,6 +345,7 @@ rules:
       approver_roles: [attorney]
       source: Owner decisions 2026-11-26 (D27)
       needs_attorney_confirmation: true
+      for_yale: [O17]
 
   - rule_key: documents.approval.attorney_signs
     description: An attorney approves each document (the exact PDF) and is its signer.
@@ -330,6 +358,7 @@ rules:
       signer: approver
       source: Owner decisions 2026-11-26 (D18, D27)
       needs_attorney_confirmation: true
+      for_yale: [O17]
 
   # ------------------------------------------------------------ disputes (piece 8, part 1)
   # Owner decisions 2026-11-26 (docs/case_data_decisions.md D41-D51, plan docs/disputes.md).
@@ -344,6 +373,7 @@ rules:
       oral: [phone, in_person]
       source: 15 U.S.C. 1692g(b); 12 CFR 1006.38 (electronic disputes - paragraph to confirm)
       needs_attorney_confirmation: true
+      for_yale: [O27]
 
   - rule_key: disputes.timely
     description: A dispute or original-creditor request is timely if it is in writing and received on or before the validation end date printed on the L01 that was mailed. No L01 mailed yet, or none with a stored end date - treated as timely (the stricter reading, D48).
@@ -354,6 +384,7 @@ rules:
       when_unknown: timely
       source: 15 U.S.C. 1692g(b); 12 CFR 1006.34(b)(5), 1006.38
       needs_attorney_confirmation: true
+      for_yale: [O27]
 
   - rule_key: disputes.stop_until_response
     description: A timely written dispute or original-creditor request stops collection of the whole debt until the response is mailed (hold dispute_pending).
@@ -365,6 +396,7 @@ rules:
       until: response_mailed
       source: 15 U.S.C. 1692g(b); 12 CFR 1006.38(d)(2)
       needs_attorney_confirmation: true
+      for_yale: [O27]
 
   - rule_key: disputes.late_or_oral
     description: A late or oral dispute is still answered; until then the case may not be sued or a judgment taken (dispute_pending is swapped for the dispute hold). Firm policy - see O27.
@@ -375,6 +407,7 @@ rules:
       replaces: dispute_pending
       source: 15 U.S.C. 1692g(b) (the stop covers timely written disputes only); answering late or oral disputes is firm policy - no source (O27)
       needs_attorney_confirmation: true
+      for_yale: [O27]
 
   - rule_key: disputes.response
     description: Which letter answers a dispute. Original-creditor request - L03; an active cease-and-desist hold - L04; an earlier dispute already answered with L02 / L04 - the attorney chooses L18 (nothing new and material) or L02; otherwise L02.
@@ -389,6 +422,7 @@ rules:
       needs_enclosures: [L02, L04]
       source: 15 U.S.C. 1692g(b); 15 U.S.C. 1692c(c) (L04); 12 CFR 1006.38(d)(2)(ii) (duplicative disputes, L18)
       needs_attorney_confirmation: true
+      for_yale: [O27]
 
   - rule_key: disputes.approval.response
     description: An attorney confirms the dispute response (L18 or L02 for a possible duplicate), picks the enclosures and may add an answer to the specific issues.
@@ -407,6 +441,7 @@ rules:
       after_event: dispute_response.mailed
       source: 15 U.S.C. 1692g(b) ("until ... a copy ... is mailed")
       needs_attorney_confirmation: true
+      for_yale: [O27]
 
   # ------------------------------------------------------------ letters (P7, P8) and delivery
   - rule_key: documents.letter.signer
@@ -417,6 +452,7 @@ rules:
       signer: firm
       source: Owner decision 2026-11-26 (D50) - firm policy, O29
       needs_attorney_confirmation: true
+      for_yale: [O29]
 
   - rule_key: documents.letter.mini_miranda
     description: Letters after the validation notice are subsequent communications and carry the short debt-collector statement (P8, D50). The wording needs Yale before production use (O29).
@@ -426,6 +462,7 @@ rules:
       full_statement: false
       source: 15 U.S.C. 1692e(11)
       needs_attorney_confirmation: true
+      for_yale: [O29]
 
   - rule_key: documents.delivery
     description: How a document is delivered. Mail only for now; email is designed but not built (needs recorded consent, a rule allowing it for the letter type, and a bounce falls back to mail - 12 CFR 1006.42, O30).
@@ -437,3 +474,269 @@ rules:
       email_enabled: false
       source: Owner decision 2026-11-26 (D51); 12 CFR 1006.42 for email (O30)
       needs_attorney_confirmation: true
+      for_yale: [O30]
+
+  # ------------------------------------------------------------ litigation (BEST GUESSES)
+  # Owner decision 2026-11-26 (D52): best-guess legal values until Yale answers, each marked
+  # needs_attorney_confirmation with the source it is based on. The engine REFUSES every one of
+  # them outside local/test (production gate; `make rules-status` lists them). Not used by any
+  # stage yet (litigation stages are piece 8).
+  - rule_key: litigation.answer_period
+    description: "BEST GUESS: the defendant's answer is due 28 days after service of the summons and complaint; the day of service is not counted; a last day on a Saturday, Sunday or Ohio legal holiday moves to the next court day; no days added (service of summons is not service of a paper by mail)."
+    capability: default_judgment
+    enforcement_type: deadline_check
+    parameters:
+      from_event: service_perfected
+      deadline_type: answer_due
+      count:
+        - {days: 28, unit: calendar_days}
+      start_day: excluded
+      roll_forward: next_open_day
+      mail_service_extra_days: 0
+      takes_effect: end_of_day
+      calendar: calendar.oh_courts
+      source: "Ohio Civ.R. 12(A)(1) (28 days after service of summons and complaint); Ohio Civ.R. 6(A) and R.C. 1.14 (exclude the first day, include the last, roll past Saturdays, Sundays and legal holidays). Best guess, not confirmed (O32)."
+      needs_attorney_confirmation: true
+      for_yale: [O32]
+
+  - rule_key: litigation.reply_to_counterclaim
+    description: "BEST GUESS: the plaintiff's reply to a counterclaim is due 28 days after service of the answer containing it; 3 days are added when that answer was served by mail; counted and rolled as the answer period."
+    capability: file_lawsuit
+    enforcement_type: deadline_check
+    parameters:
+      from_event: counterclaim_filed
+      deadline_type: counterclaim_reply_due
+      count:
+        - {days: 28, unit: calendar_days}
+      start_day: excluded
+      roll_forward: next_open_day
+      mail_service_extra_days: 3
+      takes_effect: end_of_day
+      calendar: calendar.oh_courts
+      source: "Ohio Civ.R. 12(A)(2) (reply to a counterclaim: 28 days after service of the answer); Ohio Civ.R. 6 (3 days added after service by mail - the division to confirm); Civ.R. 6(A), R.C. 1.14 (counting). Best guess, not confirmed (O32)."
+      needs_attorney_confirmation: true
+      for_yale: [O32]
+
+  # ------------------------------------------------------------ litigation part 1 (BEST GUESSES)
+  # docs/litigation.md b), owner decisions D53-D62. Every value is a best guess (D52) refused
+  # outside local/test until Yale confirms it (O33). "GK" = from general knowledge, check it.
+  - rule_key: litigation.readiness.notice
+    description: "BEST GUESS: a suit needs a mailed validation notice, the pre-suit period run since it, and no returned mail since."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      notice_event: validation_notice.mailed
+      pre_suit_rule: lifecycle.suit.earliest_after_notice
+      returned_event: mail_returned
+      source: C01 use_when (the old firm's practice); firm policy
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.readiness.holds
+    description: "BEST GUESS: no active hold may restrict filing a lawsuit."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      capability: file_lawsuit
+      source: C01 use_when ("no holds"); the playbook's hold restrictions
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.readiness.limitations
+    description: "BEST GUESS: within the limitations period - Ohio 6 years from the later of the last payment and the charge-off. Out-of-state accounts may be shortened by the borrowing statute (not applied: such cases escalate)."
+    capability: file_lawsuit
+    enforcement_type: deadline_check
+    parameters:
+      by_state:
+        OH: {years: 6, starts_from: [last_payment_date, charge_off_date]}
+      other_states: escalate
+      source: "R.C. 2305.07 / 2305.06 as amended 2021 (6 years); R.C. 2305.03(B) borrowing statute - GK, check; config ohio.json statute_of_limitations"
+      needs_attorney_confirmation: true
+      for_yale: [O21, O33]
+
+  - rule_key: litigation.readiness.media
+    description: "BEST GUESS: account documents on file before suit - an agreement or statements; debt buyers also a bill of sale."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      any_of: [agreement, statement]
+      debt_buyer_also: [bill_of_sale]
+      source: C01 use_when and variants; Ohio Civ.R. 10(D)(1) (a copy of the account attached) - GK
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.scra_freshness
+    description: "BEST GUESS: the SCRA check must be no older than the client's scra_freshness_days (default 14; Bank of America 7; Discover 5; Barclays 1 BUSINESS day) when suit is filed and before a default."
+    capability: file_lawsuit
+    enforcement_type: deadline_check
+    parameters:
+      client_setting: scra_freshness_days
+      unit: calendar_days
+      unit_by_client: {barclays: business_days}
+      calendar: calendar.us_federal_holidays
+      source: C01 use_when (old firm / client practice); 50 U.S.C. 3931(b)(1) requires the affidavit, not a freshness period
+      needs_attorney_confirmation: true
+      for_yale: [O23, O33]
+
+  - rule_key: litigation.venue
+    description: "BEST GUESS: sue where the consumer resides: the court in the directory whose venue covers the consumer's ZIP; the claim must be within the court's limit."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      basis: consumer_residence
+      directory: courts.directory
+      source: "15 U.S.C. 1692i(a)(2); Ohio Civ.R. 3(C); R.C. 1901.02 / 1901.17 municipal court territory and $15,000 limit - GK, check"
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.claim
+    description: "BEST GUESS (P15): the amount sued for is the current balance when the suit is prepared; no contract interest unless the attorney chooses it at the suit review."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      principal: current_balance
+      interest_rate: "0%"
+      source: firm policy - no source (P15)
+      needs_attorney_confirmation: true
+      for_yale: [O10, O33]
+
+  - rule_key: litigation.service.method
+    description: "BEST GUESS (P14): the clerk serves by certified mail first; the complaint asks for ordinary-mail service if certified mail is unclaimed or refused."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      first_method: certified mail
+      reissue_method: ordinary U.S. mail
+      ordinary_mail_waiver: true
+      source: Ohio Civ.R. 4.1(A)(1)(a); Civ.R. 4.6(C), (D) - GK, check
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.service_deadline
+    description: "BEST GUESS: if the defendant is not served within 6 months of filing, a person decides (dismissal risk)."
+    capability: file_lawsuit
+    enforcement_type: deadline_check
+    parameters:
+      from_event: complaint_filed
+      deadline_type: service_due
+      count:
+        - {days: 6, unit: calendar_months}
+      start_day: excluded
+      roll_forward: next_open_day
+      takes_effect: end_of_day
+      calendar: calendar.oh_courts
+      source: Ohio Civ.R. 4(E) (6 months) - GK, check; config ohio.json service_deadline
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.default.notice_if_appeared
+    description: "BEST GUESS: a default needs 7 days' written notice before the hearing if the defendant appeared; any reported contact with the defendant sends the case to a person for now."
+    capability: default_judgment
+    enforcement_type: require_evidence
+    parameters:
+      notice_days: 7
+      contact_event: defendant_contact
+      on_contact: escalate
+      source: Ohio Civ.R. 55(A) - GK, check
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.judgment_interest
+    description: "BEST GUESS (P16): judgment interest is pleaded as the statutory rate, without a number."
+    capability: default_judgment
+    enforcement_type: require_evidence
+    parameters:
+      wording: the statutory rate under R.C. 1343.03(A)
+      source: R.C. 1343.03(A); config ohio.json judgment_interest
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.certificate_of_service
+    description: "BEST GUESS (P18): certificates of service say ordinary U.S. mail."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      method: ordinary U.S. mail
+      source: Ohio Civ.R. 5(B) - GK, check
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.filing_confirmation
+    description: "FIRM POLICY GUESS: escalate if the clerk's case number is not reported within 10 days of the e-filing."
+    capability: file_lawsuit
+    enforcement_type: deadline_check
+    parameters:
+      from_event: complaint.efiled
+      deadline_type: case_number_due
+      count:
+        - {days: 10, unit: calendar_days}
+      start_day: excluded
+      roll_forward: none
+      takes_effect: end_of_day
+      source: firm policy - no legal source (D60)
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.judgment_wait
+    description: "FIRM POLICY GUESS: escalate if the court has not entered or denied the default judgment within 60 days of the motion."
+    capability: default_judgment
+    enforcement_type: deadline_check
+    parameters:
+      from_event: default_motion.efiled
+      deadline_type: judgment_decision_due
+      count:
+        - {days: 60, unit: calendar_days}
+      start_day: excluded
+      roll_forward: none
+      takes_effect: end_of_day
+      source: firm policy - no legal source (D60)
+      needs_attorney_confirmation: true
+      for_yale: [O33]
+
+  - rule_key: litigation.approval.suit_readiness
+    description: An attorney reviews the suit-readiness results and authorises the complaint.
+    capability: file_lawsuit
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review
+      approver_roles: [attorney]
+
+  - rule_key: litigation.approval.contested
+    description: An attorney decides the contested path after an answer or counterclaim.
+    capability: file_lawsuit
+    enforcement_type: require_approval
+    parameters:
+      approval_type: attorney_review
+      approver_roles: [attorney]
+
+  - rule_key: litigation.approval.scra_review
+    description: The person who reviewed the DMDC report for this default confirms it; they sign the SCRA affidavit (D22, D56).
+    capability: default_judgment
+    enforcement_type: require_approval
+    parameters:
+      approval_type: scra_review
+      approver_roles: [reviewer, attorney]
+
+  - rule_key: courts.directory
+    description: "PLACEHOLDER (D57): FICTIONAL synthetic test courts only - name, county, division, address, the ZIPs their venue covers, the claim limit."
+    capability: file_lawsuit
+    enforcement_type: require_evidence
+    parameters:
+      courts:
+        syn_franklin_muni:
+          name: Synthetic Franklin County Municipal Court (TEST)
+          county: Franklin
+          division: Civil Division
+          address: 100 Example Plaza, Columbus, OH 43004
+          venue_zip_prefixes: ["430", "431", "432"]
+          claim_limit: "15000.00"
+        syn_montgomery_muni:
+          name: Synthetic Montgomery County Municipal Court (TEST)
+          county: Montgomery
+          division: Civil Division
+          address: 200 Example Square, Dayton, OH 45402
+          venue_zip_prefixes: ["453", "454"]
+          claim_limit: "15000.00"
+      placeholder: true
+      source: synthetic test data (D57) - the firm's real courts and their venue to come (O16)
+      for_yale: [O16, O33]

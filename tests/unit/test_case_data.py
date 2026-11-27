@@ -76,7 +76,7 @@ def facts(**changes: Any) -> CaseFacts:
         transactions=(),
         represented_by_attorney=False,
         pre_demand_approval_id=uuid4(),
-        has_lawsuit=False,
+        lawsuit=None,
         scra_result="clear",
         scra_completed_at=datetime(2026, 11, 20, 4, 30, tzinfo=UTC),
         rules={
@@ -348,12 +348,6 @@ def test_invoice_clients_fail_until_invoices_are_stored() -> None:
     }
 
 
-def test_lawsuit_fields_are_not_supported_once_a_lawsuit_exists() -> None:
-    found = problems(facts(has_lawsuit=True))
-    assert "case.number: lawsuit data is not built yet" in found
-    assert "court.name: lawsuit data is not built yet" in found
-
-
 def test_unsupported_sections_fail_clearly() -> None:
     l06 = template_fields(LIBRARY.templates["L06"])  # settlement offer: no settlement data yet
     found = problems(facts(template_key="L06"), l06)
@@ -384,7 +378,10 @@ def test_template_fields_come_from_the_source() -> None:
 def test_buildable_templates_from_the_builders_side() -> None:
     templates = LIBRARY.templates.items()
     ready = [key for key, part in templates if coverage(template_fields(part)) == ([], [])]
-    assert ready == ["L01", "L02", "L03", "L04", "L15", "L18"]
+    assert ready == [
+        "C01", "C02", "C03", "C04", "C05", "C06", "C18",
+        "L01", "L02", "L03", "L04", "L15", "L18", "MID01",
+    ]  # fmt: skip
 
 
 # ---------------------------------------------------------------- dispute responses

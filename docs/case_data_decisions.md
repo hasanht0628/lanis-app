@@ -40,7 +40,7 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | D29 | Missing roles map to existing ones: supervisor and compliance manager -> attorney; the SCRA affiant is the named-person check (D22), not a role | owner, 2026-11-26 | |
 | D30 | Keep the client-specific templates (AMX01-02, BOA01-02, MID01-02): they carry wording those clients require | owner, 2026-11-26 | was O12 |
 | D31 | Deadlines are counted by date and take effect at the start of the due day (earliest-date rules) or run out at the end of it (deadlines), in the case's time zone. The 45-day pre-suit wait keeps its due date and now fires at local midnight of that day | owner, 2026-11-26 | docs/events_and_deadlines.md Q1 |
-| D32 | Only the federal legal-public-holiday calendar ships; counting in court days refuses to run until an Ohio court calendar (with its source) is supplied | owner, 2026-11-26 | Q2; open item O16. |
+| D32 | Only the federal legal-public-holiday calendar ships; counting in court days refuses to run until an Ohio court calendar (with its source) is supplied | owner, 2026-11-26 | Q2; open item O16. **Superseded by D52**: a best-guess Ohio court calendar now ships, refused in production until confirmed |
 | D33 | A dated event that happened on or before its deadline but is reported after the deadline elapsed escalates (no automatic re-route) | owner, 2026-11-26 | Q3 |
 | D34 | One await at a time per case; parallel clocks are piece 8's "background deadlines" | owner, 2026-11-26 | Q4 |
 | D35 | Agent / vendor reports of events that need verification are recorded as unverified and resolve nothing until piece 5 verifies them | owner, 2026-11-26 | Q5 |
@@ -60,6 +60,27 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | D49 | Test fixtures: only the PDFs the tests need, copied from the owner's synthetic account document set into `tests/fixtures/` | owner, 2026-11-26 | Q9 |
 | D50 | Letters are signed by the firm with no title (P7) and carry the short debt-collector statement (P8), marked for confirmation; the statement's wording needs Yale before production use | owner, 2026-11-26 | Q10 |
 | D51 | Sending is a `deliver` step whose channel comes from firm rules. Mail is built; email is designed only (recorded consent + a rule allowing email for that letter type; a bounce = not sent, fall back to mail) | owner, 2026-11-26 | docs/disputes.md "Delivery" |
+| D52 | **Best guesses with a production gate.** Where Yale has not answered, the rules use best-guess legal values (answer period, day counting, mail days, the Ohio court calendar from R.C. 1.14), each marked `needs_attorney_confirmation: true` with the source it is based on. Outside local/test the engine refuses ANY rule or calendar marked `needs_attorney_confirmation` or `placeholder` (reading its values raises `UnconfirmedRuleError`), the same way fake vendors are refused; `make rules-status` lists them. Confirming a rule = removing the flag (an attorney's decision) + `make load-rules` | owner, 2026-11-26 | `app/rules/repository.py`; O32 |
+| D53 | Suit readiness is a deterministic check of C01's use_when (notice mailed and the pre-suit period run, not returned; no hold blocking suit; within limitations; SCRA fresh by the client's rule; account documents and, for debt buyers, a bill of sale; venue known), each condition a firm rule; failures escalate naming the conditions; then an attorney suit-readiness approval. A `mail_returned` event (no hold) records returned mail | owner, 2026-11-26 | docs/litigation.md Q1 |
+| D54 | A payment received during the answer period ends the case at `payment_review` for now | owner, 2026-11-26 | Q2 |
+| D55 | Background deadlines: declared in the definition (started by a verified event, closed by events), each a timer beside the main path; on elapse they escalate or open a hold. The counterclaim reply escalates | owner, 2026-11-26 | Q3; refines D34 |
+| D56 | C05's signer is the person who approves the `scra_reviewed` step (reviewer or attorney) - the named DMDC reviewer (D22) | owner, 2026-11-26 | Q4 |
+| D57 | A court directory rule (`courts.directory`, placeholder) with fictional synthetic courts only | owner, 2026-11-26 | Q5 |
+| D58 | Synthetic seed data for the litigation gaps: client addresses, a client affiant, an attorney bar number / phone in `firm.example.json`, last payment dates, a chain of title for the debt buyers | owner, 2026-11-26 | Q6 |
+| D59 | One e-filing for the complaint + C02, one for C04 + C05 + C06 (`court_efile/file_documents`) | owner, 2026-11-26 | Q7 |
+| D60 | Firm-policy escalation timers with no legal source: 10 days for the clerk's case number, 60 days for a default judgment decision | owner, 2026-11-26 | Q8 |
+| D61 | `case.defendant_contact` comes from a `defendant_contact` event reported by staff | owner, 2026-11-26 | Q9 |
+| D62 | C06 prints $0.00 post-filing payments when no payment records exist (`payment_records` is the record) | owner, 2026-11-26 | Q10 |
+| D63 | The lawsuits row is created when the attorney approves suit readiness (`open_lawsuit`, status `preparing`), not at e-filing: the complaint is built from it. The claim is frozen there (principal = current balance, rule `litigation.claim`, plus the attorney's choices); re-preparing is allowed only while it is still `preparing` | build, 2026-11-26 (within D53/D59) | `app/services/litigation.py` |
+| D64 | Background deadlines outlive an ending: a lifecycle that ends while one is open keeps running until it is closed; one that runs out after the ending leaves an escalation task for a person (nothing to interrupt). After the ending only an event that closes an open background deadline is accepted | build, 2026-11-26 (within D55) | `app/workflows/case_lifecycle.py` |
+| D65 | `answer_filed` and `counterclaim_filed` open an `answer_reported` hold (restricts `default_judgment`), even from an unverified report: an agent's report of an answer can stop a default but never moves the case (D40) | build, 2026-11-26 (applies D40) | playbook |
+| D66 | An event resolves at most one await: an await that runs again (after a re-service) does not pick up the report an earlier run already took | build, 2026-11-26 | `app/services/deadlines.py` `open_await` |
+| D67 | A `mail_returned` or `defendant_contact` report counts whether verified or not (the safer side, D40): returned mail fails suit readiness; contact sends a default to a person and adds the certificate of service to C04 | build, 2026-11-26 (applies D40) | |
+| D68 | Sign-off rules (whatever the playbook says): no `file_lawsuit` step without an approved suit-readiness review in the plan; no `default_judgment` step without the named DMDC reviewer's approval (D22, D56) | build, 2026-11-26 | `lifecycle.signoff.file_lawsuit`, `.default_judgment` |
+| D69 | `attorney_signs` (`signer: approver`): a court document names the lawsuit's assigned attorney, and only that attorney may approve it (the document records `signer_user_id`) | build, 2026-11-26 (applies D18) | `app/services/document_approvals.py` |
+| D70 | C03 after a refusal prints the clerk's ordinary-mail date from the `service_refused` report's `ordinary_mail_on` detail (refused without it); the C02 re-issue says, factually, when certified mail came back unclaimed; before the clerk's filing date, documents filed with the complaint print the filing day (D59) | build, 2026-11-26 | field map, docs/litigation.md d |
+| D71 | Default judgment order: fresh DMDC check -> the reviewer's approval -> the defendant-contact check -> C04, C05, C06 (each approved) -> the amount check -> SCRA still fresh right before filing (stale: re-check, re-review, rebuild) -> file | build, 2026-11-26 | playbook |
+| D72 | `judgments.interest_rate` stores the rate as a fraction (5% -> 0.05); the text reported stays in `metadata` | build, 2026-11-26 | |
 
 ## Open
 
@@ -95,11 +116,14 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | O29 | Letter signer (P7) and the debt-collector statement wording (P8, 15 U.S.C. 1692e(11)) | Yale | every letter but L01 |
 | O30 | Email delivery: the 12 CFR 1006.42 conditions (and 1006.6(d)(4) for email addresses) before any letter is emailed | Yale | email delivery (designed, not built) |
 | O31 | Every hold that stops contacting the consumer (bankruptcy, deceased, litigious, represented, client recall, complaint, fraud, hardship) also stops a dispute response (`send_dispute_response`) - conservative default, built; confirm, especially bankruptcy (automatic stay) and represented consumers (answer their attorney instead, O26) | Yale | dispute responses on held cases |
+| O32 | Confirm the best guesses: `litigation.answer_period` (28 days, Civ.R. 12(A)(1)), `litigation.reply_to_counterclaim` (28 days + 3 for mail, Civ.R. 12(A)(2), Civ.R. 6), the counting method (Civ.R. 6(A), R.C. 1.14: exclude the first day, roll past weekends and legal holidays), and `calendar.oh_courts` (R.C. 1.14 holidays incl. Juneteenth; observed dates); then add each filing court's own closures (O16) | Yale | litigation deadlines; nothing in production until confirmed (D52) |
+| O33 | Confirm the litigation best guesses in docs/litigation.md b): suit readiness (notice, limitations incl. the borrowing statute, SCRA freshness incl. Barclays' 1 business day, account documents, venue under 15 U.S.C. 1692i), the claim (principal, contract interest), service (certified then ordinary mail, 6 months), default (Civ.R. 55(A) notice if the defendant appeared), judgment interest wording, the firm timers (D60), and the synthetic court directory. Also: filing must happen BEFORE the limitations anniversary (the check fails on the day itself); venue by the consumer's ZIP (the real test is the court's territory); C03 after a refusal (is the motion right, and which date: D70); the C02 re-issue wording; whether a payment during the answer period should keep the suit going (D54) | Yale | litigation in production (refused until confirmed, D52) |
 
 ## For Yale (attorney decisions, by when they are needed)
 
 Items marked attorney in the open table, plus the rules carrying `needs_attorney_confirmation:
-true`. Added 2026-11-26.
+true` (`make rules-status` lists every one in force). Outside local/test the engine refuses
+all of those rules until they are confirmed (D52). Added 2026-11-26.
 
 **Before any real notice is mailed**
 - O5: confirm D1-D5 (itemization on the charge-off date, the client's reported figures, the
@@ -121,8 +145,11 @@ true`. Added 2026-11-26.
 - O26: what goes to a represented consumer's attorney.
 
 **Before litigation (piece 8)**
-- O25: answer period, day counting and mail days.
-- O16: the Ohio court holiday calendar (with the owner).
+- O25 / O32: answer period, day counting and mail days - best guesses now ship in
+  `rules/baseline_rules.yaml` (`litigation.*`), refused in production until confirmed.
+- O16 / O32: the Ohio court holiday calendar - a best guess from R.C. 1.14 ships as
+  `calendar.oh_courts` (confirm the list, especially Juneteenth, and add each filing court's
+  closures).
 - O4: account-type wording in court filings.
 
 **When those templates are built**
@@ -146,3 +173,8 @@ true`. Added 2026-11-26.
   (the consumer's consent / E-SIGN, or the 1006.42(c)/(d) alternatives for validation notices),
   the 1006.6(d)(4) safe harbor for the email address used, opt-out notices, and that a bounce
   means not delivered.
+
+**Litigation, part 1 (piece 8) - before any suit is filed**
+- O33: every litigation best guess in `docs/litigation.md` b) (`litigation.*`, `intake.sol.OH`,
+  `courts.directory`), each marked in `rules/baseline_rules.yaml`; `make rules-status` lists them.
+- O32: the answer period, counterclaim reply and mail days, and the Ohio court calendar.

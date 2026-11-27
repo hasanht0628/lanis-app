@@ -175,14 +175,40 @@ def test_bad_calendars_are_refused() -> None:
 
 def test_every_shipped_counting_rule_parses() -> None:
     counted = [k for k, s in SPECS.items() if "count" in s.get("parameters", {})]
-    assert sorted(counted) == ["lifecycle.suit.earliest_after_notice",
-                               "lifecycle.validation.period_end"]  # fmt: skip
+    assert sorted(counted) == [
+        "lifecycle.suit.earliest_after_notice", "lifecycle.validation.period_end",
+        "litigation.answer_period", "litigation.filing_confirmation", "litigation.judgment_wait",
+        "litigation.reply_to_counterclaim", "litigation.service_deadline",
+    ]  # fmt: skip
     for key in counted:
         CountingRule.from_parameters(key, SPECS[key]["parameters"])
         assert SPECS[key]["parameters"]["needs_attorney_confirmation"] is True
         assert SPECS[key]["parameters"]["source"]
     assert SPECS["calendar.us_federal_holidays"]["parameters"]["needs_attorney_confirmation"]
     assert sorted(FEDERAL.closed) == [2026, 2027] and len(FEDERAL.closed[2026]) == 11
+    ohio = Calendar.from_parameters(
+        "calendar.oh_courts", "calendar.oh_courts@v1", SPECS["calendar.oh_courts"]["parameters"]
+    )
+    assert ohio.kind == "court" and sorted(ohio.closed) == [2026, 2027]
+
+
+def test_the_best_guess_litigation_deadlines() -> None:
+    """D52 best guesses: Civ.R. 12(A) 28 days, Civ.R. 6(A) / R.C. 1.14 roll-forward, 3 mail days."""
+    ohio = Calendar.from_parameters(
+        "calendar.oh_courts", "calendar.oh_courts@v1", SPECS["calendar.oh_courts"]["parameters"]
+    )
+    answer = CountingRule.from_parameters(
+        "litigation.answer_period", SPECS["litigation.answer_period"]["parameters"]
+    )
+    reply = CountingRule.from_parameters(
+        "litigation.reply_to_counterclaim", SPECS["litigation.reply_to_counterclaim"]["parameters"]
+    )
+    assert due_date(at("2026-11-02"), answer, NY, ohio).due_date == date(2026, 11, 30)
+    assert due_date(at("2026-10-29"), answer, NY, ohio).due_date == date(
+        2026, 11, 27
+    )  # Thanksgiving
+    assert due_date(at("2026-10-29"), reply, NY, ohio, by_mail=True).due_date == date(2026, 11, 30)
+    assert due_date(at("2026-10-29"), reply, NY, ohio, by_mail=False).due_date == date(2026, 11, 27)
 
 
 def test_the_pre_suit_wait_keeps_its_due_date() -> None:

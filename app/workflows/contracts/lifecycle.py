@@ -22,6 +22,14 @@ LifecycleState = Literal[
 ]
 
 
+class BackgroundClock(BaseModel):
+    """An open background deadline the workflow is timing (carried across continue-as-new)."""
+
+    deadline_id: UUID
+    due_at: datetime
+    rule_ref: str
+
+
 class LifecycleInput(BaseModel):
     case_id: UUID
     workflow_key: str | None = None  # None: the client's configured workflow (or the default)
@@ -36,6 +44,7 @@ class LifecycleInput(BaseModel):
     steps_run: int = 0
     return_stage: str | None = None  # where a returning side stage goes back to (D43)
     return_step: str | None = None
+    background: dict[str, BackgroundClock] = Field(default_factory=dict)  # open ones, by name
 
 
 class LifecycleResult(BaseModel):
@@ -59,6 +68,7 @@ class LifecycleProgress(BaseModel):
     escalation_reason: str | None = None
     ending: str | None = None
     steps_run: int = 0
+    background: dict[str, datetime] = Field(default_factory=dict)  # open ones: name -> due
 
 
 # ---------------------------------------------------------------- plan and steps
@@ -198,6 +208,7 @@ class RecordEventInput(BaseModel):
     occurred_on: date | None = None
     note: str | None = None
     details: dict[str, Any] = Field(default_factory=dict)
+    court: bool = False  # also a court_activities row for the case's lawsuit
 
 
 class EventRecorded(BaseModel):
@@ -206,6 +217,23 @@ class EventRecorded(BaseModel):
     occurred_at: datetime
     # D33: the event happened on or before an elapsed deadline that was waiting for it
     late_for_deadline: str | None = None
+
+
+class BackgroundInput(BaseModel):
+    """Open a background deadline (docs/litigation.md c), started by a verified event."""
+
+    case_id: UUID
+    request_id: UUID  # idempotency key
+    name: str
+    rule_key: str
+    started_by_event_id: UUID
+    closed_by: list[str]
+
+
+class BackgroundElapsedInput(BaseModel):
+    case_id: UUID
+    deadline_id: UUID
+    name: str
 
 
 class RequestApprovalInput(BaseModel):

@@ -55,9 +55,9 @@ async def test_edit_creates_a_new_version_and_retires_the_old(
     specs = read_rule_files(RULES_DIR)
 
     first = await sync(db, specs)
-    assert len(first.created) == 37  # type: ignore[attr-defined]
+    assert len(first.created) == 60  # type: ignore[attr-defined]
     again = await sync(db, specs)
-    assert again.created == [] and len(again.unchanged) == 37  # type: ignore[attr-defined]
+    assert again.created == [] and len(again.unchanged) == 60  # type: ignore[attr-defined]
 
     edited = copy.deepcopy(specs)
     minimum = next(s for s in edited if s["rule_key"] == "intake.suit_minimum")
@@ -118,6 +118,6 @@ async def test_the_real_loader_syncs_every_rules_file(rules_db: tuple[Database, 
     _, name = rules_db
     loaded = await asyncio.to_thread(run_script, name, "scripts/load_rules.py")
     assert loaded.returncode == 0, loaded.stderr
-    assert "rules/baseline_rules.yaml, rules/calendars.yaml: 37 new version(s)" in loaded.stdout
+    assert "rules/baseline_rules.yaml, rules/calendars.yaml: 60 new version(s)" in loaded.stdout
     again = await asyncio.to_thread(run_script, name, "scripts/load_rules.py")
-    assert "0 new version(s), 37 unchanged, 0 retired" in again.stdout
+    assert "0 new version(s), 60 unchanged, 0 retired" in again.stdout

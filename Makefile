@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show doc-attach doc-list web web-install web-types web-check web-build demo approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules rules-status load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show doc-attach doc-list web web-install web-types web-check web-build demo approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -107,6 +107,9 @@ seed: ## Load synthetic dev data (idempotent; local/test only)
 
 load-agents: ## Load agents/definitions.yaml (changed prompts -> new agent versions)
 	uv run python scripts/load_agents.py
+
+rules-status: ## List every rule / calendar in force that still needs attorney confirmation (refused outside local/test)
+	uv run python scripts/rules_status.py
 
 load-rules: ## Load rules/*.yaml into policy_rules (changed rules -> new versions)
 	uv run python scripts/load_rules.py

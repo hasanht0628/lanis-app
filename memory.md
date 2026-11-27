@@ -5,7 +5,7 @@ how the code is organised, and how the database, Temporal, PydanticAI, intake an
 engine fit together. The walkthrough of a case is in
 [docs/collections_lifecycle.md](docs/collections_lifecycle.md); setup is in [README.md](README.md);
 every schema decision is in [docs/schema_decisions_v1_2.md](docs/schema_decisions_v1_2.md).
-Last updated: 2026-11-25.
+Last updated: 2026-11-26 (litigation part 1).
 
 ---
 
@@ -29,6 +29,8 @@ later phase.
    (usually attorney) approval recorded and validated **before** they happen.
 2. **Never invent legal deadlines or compliance rules.** Timings live in `rules/*.yaml`; values
    not confirmed by an attorney carry `needs_attorney_confirmation: true` (or `placeholder: true`).
+   Best guesses are allowed only with that flag and a source (D52); **outside local/test the
+   engine refuses every flagged rule or calendar** (`UnconfirmedRuleError`); `make rules-status`.
 3. **Synthetic data only** in development. No production consumer data to OpenAI/Anthropic APIs.
 4. **No PII in logs, error messages, workflow ids or Temporal metadata.** Log ids and codes only.
 5. **No new database tables** unless the owner approves (approved so far: `workflow_definitions`,
@@ -98,7 +100,7 @@ deploy/                                 Postgres init + Temporal dynamic config 
   templates, smoke test.
 * `make up` / `make down`; `make worker` (required for anything durable, including progress
   queries); `make api` (:8000).
-* Data: `make migrate | seed | load-rules | load-agents | load-workflows`;
+* Data: `make migrate | seed | load-rules | rules-status | load-agents | load-workflows`;
   `make load-templates by=<attorney email>`; `make reset-db`.
 * Templates: `make render-template id=L01 [client=bank_of_america] [scenario=attorney_copy,boa]`
   (preview PDF with the synthetic sample case, written to `.data/rendered/`);
@@ -344,6 +346,25 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   template at run time (`templates` + `template_from`, D46). `deliver_document` (provider
   `delivery`) picks the channel from `documents.delivery` (mail only). P7 / P8 rules sign letters
   as the firm with the short debt-collector statement (Yale, O29).
+* **Litigation part 1** (`app/services/litigation.py`, docs/litigation.md, D53-D72): stages 06
+  suit readiness (check `suit_readiness`: six conditions, each a `litigation.readiness.*` /
+  `litigation.scra_freshness` / `litigation.venue` rule, named on failure, shown to the attorney)
+  -> 07 complaint (`open_lawsuit` creates the `lawsuits` row from the attorney's suit decision,
+  status `preparing`; C01 / MID01 + C02 in one `court_efile/file_documents` envelope) -> 08
+  service -> 09 answer period -> 10 default judgment (C04/C05/C06, `default_judgment_amounts`,
+  `record_judgment` -> `judgments`). Endings `contested_case_review`, `payment_review`,
+  `ready_for_post_judgment`. Court events (`court: true`) also write `court_activities` (verified
+  ones move the lawsuit; unverified ones move nothing, D40); `answer_filed` / `counterclaim_filed`
+  open `answer_reported` (no default) even unverified. **Background deadlines** (`background:` in
+  the definition): opened by a verified starting event, timed beside the main path
+  (`_time_background`, asyncio tasks), carried across continue-as-new (`LifecycleInput.background`),
+  closed by events; on elapse escalate (or hold); they outlive an ending (D64), behind
+  `workflow.patched("background-deadlines")`. Sign-off rules `lifecycle.signoff.file_lawsuit` /
+  `.default_judgment`; `attorney_signs` documents only by the named attorney (D69). Every value
+  is a best guess (`make rules-status`: 56 of 77 in force flagged). Workflow tests restart the real
+  playbook at `suit_readiness` (`tests/integration/test_litigation.py`): skipping the 45-day
+  wait on the time-skipping server would put the workflow clock 45 days ahead of the database
+  clock that court-event dates use.
 * **Rule sync guard:** `sync_rules(..., retire_missing=)` is explicit. Only the complete set
   (`make load-rules`, every `rules/*.yaml`; test helpers via `read_rule_files`) passes True and
   retires rules missing from all files; a subset sync retires nothing. A sync that would leave a
@@ -432,9 +453,15 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   account_last_digits}`, `.chain_of_title`, `.previous_account_last_digits`; client settings
   `account_number_display {last_digits, mask}` and `account_type_labels`. Nothing writes the
   `extra_data` facts except the seed yet: the real YGC layout is open (O1), so NPF sample cases
-  are refused naming the fields. **Buildable today: L01, L02, L03, L04, L15, L18**
-  (`make case-data-coverage`; the dispute letters need the dispute and the attorney's choices).
-* **Not yet:** case data for the other 50 templates, e-signature (SignWell, planned).
+  are refused naming the fields. **Buildable today: L01, L02, L03, L04, L15, L18, C01, MID01,
+  C02, C03, C04, C05, C06, C18** (`make case-data-coverage`; the dispute letters need the dispute
+  and the attorney's choices; court documents need the lawsuit). Court sections read the
+  lawsuit (`LawsuitFacts`: court, case number, judge, claim, service results, defendant contact,
+  post-filing payments), `courts.directory`, `clients.config.address` / `.affiant`, firm settings
+  `attorneys[<email>]` (bar_no, phone) and `staff[<email>].title`, the account documents as
+  exhibits, the DMDC `identifiers_used` and the `scra_reviewed` approver (C05's signer). A
+  refused (D52) rule fails only documents that read it.
+* **Not yet:** case data for the other 42 templates, e-signature (SignWell, planned).
 * **Content issues in the package** (not code): LVNV privacy notice is an `[Insert ...]`
   placeholder (L01 for LVNV is refused); "N.A.." double period wherever a sentence ends with a
   creditor name ending in "N.A." (11 previews show it).
@@ -488,13 +515,17 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `tests/support/firm_config.load_firm_config` loads rules then workflow definitions.
 * Key suites: schema equivalence/rules/migrations/seed; intake (offline 22-case scorecard,
   durable whole file, crash/resume, provider outage, refusal); lifecycle (happy path to
-  ready-for-suit with replay, bankruptcy, fraud hold blocking the notice, changes-requested,
+  suit readiness with replay, bankruptcy, fraud hold blocking the notice, changes-requested,
   litigious, sign-off cannot be skipped, version pinning, data minimisation); the 22 client test
   cases through intake + lifecycle; document templates (versions, DB immutability, all 62 previews
   reproduced through Gotenberg, case document + versions recorded); case data builder (unit:
   formatters, every missing field named, unsupported sections, attorney_reviewed, refusals;
   integration: seed cases + accepted NPF cases -> L01, schema-valid, same PDF bytes twice, mail
-  date check); live checklist; live intake eval. `load_firm_config` also loads the template
+  date check); litigation (unit: readiness helpers, new deadlines, the amount check, court
+  sections; workflow on the real playbook: default judgment to a judgments row, answer ->
+  contested review, counterclaim background deadline (elapses / closed), re-service, C03,
+  dispute and bankruptcy during the answer period, an unverified agent answer moves nothing);
+  live checklist; live intake eval. `load_firm_config` also loads the template
   package (lifecycle tests generate real PDFs, so they need Gotenberg).
 
 ## 13. Gotchas and current state
@@ -512,9 +543,10 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `make load-templates by=attorney@example.com` and re-seed) before generating notices.
 * `make setup`/`reset-db` load everything in the right order.
 * Not built: real vendors, browser SSO sign-in (API side is OIDC-ready), Langfuse
-  (Phase 6), Bedrock, stages 05 collection - 11, probate/estate handling, sending to counsel,
+  (Phase 6), Bedrock, stage 05 collection activity, the contested path, post-judgment,
+  stages 06-11, a real e-filing vendor / docket feed, probate/estate handling, sending to counsel,
   mail sorting / ingestion, client/consumer memory layer (approved, schema change OK, timing
   open), Temporal codec server for the UI, non-owner DB role in production.
-* Open decisions: `docs/case_data_decisions.md` (open table + "For Yale", up to O31).
+* Open decisions: `docs/case_data_decisions.md` (open table + "For Yale", up to O33).
 * Open owner questions: separate hold types for an old unverified dispute (test file: blocks suit
   only) vs a dispute received after the notice (map: stop collection).

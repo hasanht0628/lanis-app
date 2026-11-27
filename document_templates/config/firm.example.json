@@ -9,5 +9,21 @@
   "dispute_email": "disputes@examplelaw.com",
   "website": "www.examplelaw.com/pay",
   "payee": "Example Law Group, LLC IOLTA Trust Account",
-  "payment_methods": "check, money order, debit card or bank account (ACH) at www.examplelaw.com/pay"
+  "payment_methods": "check, money order, debit card or bank account (ACH) at www.examplelaw.com/pay",
+  "attorneys": {
+    "_comment": "Court documents: each signing attorney by their login email (D13). SYNTHETIC example values.",
+    "attorney@example.com": {
+      "bar_no": "0000000 (TEST)",
+      "phone": "(800) 555-0101"
+    }
+  },
+  "staff": {
+    "_comment": "Titles printed under a person's signature, e.g. the SCRA affiant (G13). SYNTHETIC.",
+    "attorney@example.com": {
+      "title": "Attorney at Law"
+    },
+    "reviewer@example.com": {
+      "title": "Litigation Specialist"
+    }
+  }
 }

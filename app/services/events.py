@@ -27,6 +27,7 @@ from app.core.errors import PermanentBusinessError, PermissionDeniedError
 from app.db.models import CaseEvent, User
 from app.db.session import Database
 from app.documents.case_data import case_timezone
+from app.services import litigation
 from app.services.deadlines import late_for_deadline
 from app.services.lifecycle import _event
 from app.workflows.contracts.lifecycle import EventRecorded, RecordEventInput
@@ -87,6 +88,17 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
         )
         event.occurred_at = occurred_at
         session.add(event)
+        if params.court:  # also a court_activities row; a verified one moves the lawsuit (D40)
+            await litigation.record_court_event(
+                session,
+                params.case_id,
+                event,
+                verified=verified,
+                details=params.details,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                source_reference=params.source_reference,
+            )
         if late is not None:
             session.add(
                 _event(

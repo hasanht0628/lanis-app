@@ -20,6 +20,9 @@ from app.workflows.contracts.approvals import DecisionInput, DecisionRecorded
 from app.workflows.contracts.lifecycle import (
     AwaitInput,
     AwaitOpened,
+    BackgroundClock,
+    BackgroundElapsedInput,
+    BackgroundInput,
     BeginStepInput,
     CloseDeadlineInput,
     DeadlineInfo,
@@ -118,6 +121,14 @@ class LifecycleActivities:
     async def close_deadline(self, params: CloseDeadlineInput) -> None:
         await deadlines.close_deadline(self._db, params)
 
+    @activity.defn(name="lifecycle.open_background")
+    async def open_background(self, params: BackgroundInput) -> BackgroundClock:
+        return await deadlines.open_background(self._db, params)
+
+    @activity.defn(name="lifecycle.background_elapsed")
+    async def background_elapsed(self, params: BackgroundElapsedInput) -> None:
+        await deadlines.background_elapsed(self._db, params)
+
     @activity.defn(name="lifecycle.record_event")
     async def record_event(self, params: RecordEventInput) -> EventRecorded:
         return await events.record_event(self._db, params)
@@ -187,6 +198,8 @@ class LifecycleActivities:
             self.request_document_approval,
             self.open_await,
             self.close_deadline,
+            self.open_background,
+            self.background_elapsed,
             self.record_event,
             self.run_action,
             self.open_deadline,

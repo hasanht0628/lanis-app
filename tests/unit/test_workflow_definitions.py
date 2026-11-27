@@ -38,7 +38,7 @@ def test_shipped_definition_is_valid() -> None:
     assert validate_definition(spec, rule_keys=RULE_KEYS) == []
     assert [s.key for s in spec.stages][:2] == ["placement_intake", "scrubs"]
     # Every lifecycle-map hold event is modelled and opens a known hold.
-    assert {e.hold for e in spec.events.values()} <= set(spec.holds)
+    assert {e.hold for e in spec.events.values()} - {None} <= set(spec.holds)
 
 
 def test_every_outcome_must_be_handled() -> None:
