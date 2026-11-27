@@ -341,22 +341,21 @@ async def test_a_routing_hold_interrupts_the_wait_and_cancels_the_deadline(
     assert (await deadline(env, target))["status"] == "cancelled"
 
 
-async def test_a_vendor_report_stays_unverified_when_verification_is_not_required(
+async def test_a_vendor_report_is_verified_when_verification_is_not_required(
     env: dict[str, Any],
 ) -> None:
-    """A vendor return stays unverified even when needs_verification is left off."""
+    """D74: a vendor feed is verified when the event does not need verification, and it counts."""
     handle, target, _ = await start(env, service_verified=False)
     recorded = await report(
         env, handle, "service_completed", source="vendor", reported_by_user_id=None,
         source_reference="process-server return 4",
     )  # fmt: skip
-    assert recorded.verified is False
+    assert recorded.verified is True
     payloads = await events(env, target, "service_completed")
     vendor = next(payload for payload in payloads if payload.get("source") == "vendor")
-    assert vendor["verified"] is False and vendor["needs_verification"] is False
+    assert vendor["verified"] is True and vendor["needs_verification"] is False
     await approve(env, handle)
-    progress = await until(handle, lambda p: p.state == "escalated")
-    assert "No verified service_completed" in (progress.escalation_reason or "")
+    await waiting(handle)  # the verified vendor return starts the clock
     await handle.terminate("test done")
 
 
@@ -382,8 +381,8 @@ async def test_an_agent_report_that_needs_verification_does_not_resolve(
 
 
 async def test_an_unverified_report_still_opens_its_protective_hold(env: dict[str, Any]) -> None:
-    """D40: an unverified report can make a case safer (its hold opens and routes the case),
-    but never move it forward (it resolves no await)."""
+    """D40 / D75: an unverified report can make a case safer (its hold opens at once), but
+    never move it: it resolves no await and routes nothing - only a verified report routes."""
     handle, target, _ = await start(env)
     await approve(env, handle)
     await waiting(handle)
@@ -393,13 +392,15 @@ async def test_an_unverified_report_still_opens_its_protective_hold(env: dict[st
     )  # fmt: skip
     assert reported.verified is False
     assert reported.hold is not None and reported.hold.hold_type == "bankruptcy"
-    assert (await handle.result()).ending == "routed"
     [hold] = await fetch(env, "SELECT * FROM case_holds WHERE case_id = $1", target)
     assert hold["status"] == "active" and hold["hold_type"] == "bankruptcy"
     [notice] = await events(env, target, "bankruptcy_notice")
     assert notice["verified"] is False and notice["source"] == "vendor"
-    [cancelled] = await events(env, target, "deadline.cancelled")
-    assert cancelled["reason"] == "interrupted"  # the await was interrupted, not resolved
+    await waiting(handle)  # D75: not routed - still waiting at the await
+    assert await events(env, target, "deadline.cancelled") == []  # nor interrupted
+    # a person's (verified) report routes it
+    await report(env, handle, "bankruptcy_notice")
+    assert (await handle.result()).ending == "routed"
 
 
 async def test_who_may_report_and_dated_events_are_checked(env: dict[str, Any]) -> None:

@@ -48,7 +48,7 @@ def test_refused_parameters_refuse_every_use_and_name_the_rule() -> None:
 
 def test_every_flagged_rule_has_a_source_and_a_for_yale_item() -> None:
     flagged = [s for s in read_rule_files(RULES_DIR) if unconfirmed_reason(s["parameters"])]
-    assert len(flagged) == 40
+    assert len(flagged) == 41
     for spec in flagged:
         params = spec["parameters"]
         assert params.get("source"), spec["rule_key"]

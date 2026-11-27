@@ -339,6 +339,27 @@ playbook, docs/litigation.md c): the counterclaim reply runs beside the main pat
 lifecycle that reaches an ending keeps running while one is open; if it runs out after the
 ending, it leaves a task for a person.
 
+### 3.5 Inbound documents (pieces 4 and 5)
+
+Plan and decisions: [docs/inbound_documents.md](inbound_documents.md), D73-D82. An incoming PDF
+(`make ingest file=... source=mail|email|court|vendor`) is stored encrypted, its text read
+(pypdf; a scan with no text is never sent to the model), and the `inbound_document` agent
+extracts its type, identifiers and fields - each with a page + quote that code checks. Code
+matches the case (`inbound.matching`: court case number, our reference, full account number,
+last 4 digits + name, name + address) and builds the proposal. A **protective** document
+(dispute, original-creditor request, cease, attorney, bankruptcy, death, hardship, complaint,
+fraud, answer, counterclaim - or any protective signal the agent quotes) is reported to the
+case's lifecycle as an **unverified agent report** at once: its hold opens (on every candidate
+case when the match is not unique), nothing else happens - no routing, no await resolved.
+
+A person decides in the queue (`make inbox`, `make inbox-show`, `make inbox-decide`): **confirm**
+or **correct** reports the event(s) as that person through the lifecycle's own `report_event`
+(verified: it may route, resolve an await, start a background deadline) and reuses the
+proposal's hold; **reject** releases only the holds this proposal opened, as their release roles
+allow (else an attorney task); **media** files it as account media. Proposals waiting past
+`inbound.verification_wait` escalate; a protective one keeps its hold. Dated events keep the
+received date (mail) or the document's date (court), never the verification time.
+
 ---
 
 ## 4. Holds and events: things that can happen at any time
@@ -546,6 +567,6 @@ Seed users: `attorney@example.com` (attorney + reviewer), `reviewer@example.com`
 * Stage 05 collection activity; the contested path (C07, C08, C09, C19), post-judgment and
   stage 11; probate/estate handling; sending to counsel; a real e-filing vendor and docket feed.
 * Moving running cases to a new definition version; each filing court's own closures (O16, the
-  R.C. 1.14 best guess ships as `calendar.oh_courts`); verification of reported events (piece 5);
-  the mail-sorting agent that will report events automatically.
+  R.C. 1.14 best guess ships as `calendar.oh_courts`); OCR for scanned mail (inbound documents
+  read only PDFs with a text layer); a mailbox / docket-feed connector (`make ingest` is manual).
 * Timings from the 2023 map (SCRA 30 days, 45 days to suit) need attorney confirmation.

@@ -11,7 +11,7 @@ from tests.support.intake_fixtures import RULES_FILE
 
 def test_baseline_rules_file_is_valid() -> None:
     rules = read_rule_file(RULES_FILE)
-    assert len(rules) == 58
+    assert len(rules) == 61
     for rule in rules:
         if rule["rule_key"].startswith("intake."):
             assert rule["parameters"]["outcome"] in ENFORCEMENT_FOR_OUTCOME

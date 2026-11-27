@@ -135,10 +135,11 @@ class DetailField(_Spec):
     text: bool = False  # free text
     required: bool = False
 
-    def check(self, name: str, value: Any) -> str | None:
-        """A problem with a reported value, or None."""
+    def check(self, name: str, value: Any, *, partial: bool = False) -> str | None:
+        """A problem with a reported value, or None. `partial`: required values may be absent
+        (an unverified agent report resolves nothing; the person verifying completes it)."""
         if value in (None, "", []):
-            return f"{name} is required" if self.required else None
+            return f"{name} is required" if self.required and not partial else None
         if self.one_of is not None and value not in self.one_of:
             return f"{name} must be one of {self.one_of}"
         if self.any_of is not None and (
@@ -166,10 +167,10 @@ class ExternalEvent(_Spec):
     # A court event: also a court_activities row linked to the case's lawsuit (docs/litigation.md)
     court: bool = False
 
-    def detail_problems(self, values: dict[str, Any]) -> list[str]:
+    def detail_problems(self, values: dict[str, Any], *, partial: bool = False) -> list[str]:
         problems = [f"unknown detail {k!r}" for k in values if k not in self.details]
         for name, spec in self.details.items():
-            problem = spec.check(name, values.get(name))
+            problem = spec.check(name, values.get(name), partial=partial)
             if problem:
                 problems.append(problem)
         return problems

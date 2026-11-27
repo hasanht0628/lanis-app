@@ -179,6 +179,8 @@ async def _pre_print(session: AsyncSession, params: StepInput) -> StepResult:
     case, account, consumer = await _case_parts(session, params.case_id)
     address = _address(consumer)
     problems = [f"missing {f}" for f in ("line1", "city", "state", "zip") if not address.get(f)]
+    if address.get("returned_mail"):  # D77: mail came back from it (a verified report)
+        problems.append("the mailing address is flagged: mail was returned from it")
     if not consumer.legal_name:
         problems.append("missing consumer name")
     if account.current_balance is None or account.current_balance <= Decimal("0"):

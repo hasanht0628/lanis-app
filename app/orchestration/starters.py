@@ -81,3 +81,23 @@ async def start_lifecycle(
         raise ConflictError(
             f"Case {case_id} already has a lifecycle (running or completed): {workflow_id}"
         ) from None
+
+
+async def start_inbound(
+    client: Client, settings: TemporalSettings, item_id: UUID
+) -> WorkflowHandle[Any, Any]:
+    """`inbound-<item uuid>`: one run per inbound document (the same file is the same item)."""
+    from app.workflows.contracts.inbound import InboundInput
+    from app.workflows.inbound import InboundDocumentWorkflow, inbound_workflow_id
+
+    try:
+        return await client.start_workflow(
+            InboundDocumentWorkflow.run,
+            InboundInput(item_id=item_id),
+            id=inbound_workflow_id(item_id),
+            task_queue=settings.task_queue,
+            id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+            id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+        )
+    except WorkflowAlreadyStartedError:
+        raise ConflictError(f"This document is already being processed ({item_id})") from None

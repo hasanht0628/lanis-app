@@ -67,6 +67,6 @@ async def test_rules_status_lists_every_guess_with_its_for_yale_item(env: dict[s
     ):
         assert line in out, line
     assert "O16, O32" in out and "placeholder" in out
-    # 40 rules and calendars + 16 settings files (15 clients + the Ohio constants)
-    assert "56 of 77 rules, calendars and settings in force need attorney confirmation" in out
+    # 41 rules and calendars + 16 settings files (15 clients + the Ohio constants)
+    assert "57 of 80 rules, calendars and settings in force need attorney confirmation" in out
     assert "courts.directory@v1" in out and "litigation.scra_freshness@v1" in out

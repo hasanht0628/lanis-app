@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules rules-status load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show doc-attach doc-list web web-install web-types web-check web-build demo approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules rules-status load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show doc-attach doc-list web web-install web-types web-check web-build demo ingest inbox inbox-show inbox-decide eval-inbound approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -30,6 +30,24 @@ worker: ## Run the Temporal worker
 intake: ## Durable intake via Temporal (needs `make worker`; calls Claude per case; lifecycle=true starts each case's lifecycle), e.g. `make intake client=NPF file="docs/case file/NPF_PLACEMENT_20261102.ygc"`
 	@test -n "$(client)" -a -n "$(file)" || (echo 'usage: make intake client=NPF file="path.ygc" [lifecycle=true]' && exit 2)
 	uv run python scripts/intake.py --client "$(client)" --file "$(file)" $(if $(filter true,$(lifecycle)),--lifecycle,)
+
+ingest: ## Ingest an incoming document (PDF): stored encrypted, read by the inbound agent, proposed for verification, e.g. `make ingest file=letter.pdf source=mail [received=2026-11-20]`
+	@test -n "$(file)" -a -n "$(source)" || (echo "usage: make ingest file=<pdf> source=mail|email|court|vendor [received=YYYY-MM-DD]" && exit 2)
+	uv run python scripts/inbound.py ingest --file "$(file)" --source "$(source)" $(if $(received),--received "$(received)",)
+
+inbox: ## Inbound documents waiting for a person, most urgent first, e.g. `make inbox [all=1]`
+	uv run python scripts/inbound.py inbox $(if $(all),--all,)
+
+inbox-show: ## An inbound document's proposal with its citations (writes the PDF to .data/review/), e.g. `make inbox-show item=<id>`
+	@test -n "$(item)" || (echo "usage: make inbox-show item=<id>" && exit 2)
+	uv run python scripts/inbound.py show --item "$(item)"
+
+inbox-decide: ## Confirm / correct / reject an inbound proposal or file it as account media, e.g. `make inbox-decide item=<id> by=operator@example.com action=confirm`
+	@test -n "$(item)" -a -n "$(by)" -a -n "$(action)" || (echo "usage: make inbox-decide item=<id> by=<email> action=confirm|correct|reject|media [type=] [case=] [fields='{}'] [events=a,b] [occurred_on=] [kind=] [reason=]" && exit 2)
+	uv run python scripts/inbound.py decide --item "$(item)" --by "$(by)" --action "$(action)" $(if $(type),--type "$(type)",) $(if $(case),--case "$(case)",) $(if $(fields),--fields '$(fields)',) $(if $(events),--events "$(events)",) $(if $(occurred_on),--occurred_on "$(occurred_on)",) $(if $(kind),--kind "$(kind)",) $(if $(reason),--reason "$(reason)",)
+
+eval-inbound: ## Score the inbound agent on the synthetic inbound set - REAL Claude calls (~$3-5); any safety miss fails. Run before each merge and on any prompt or model change (D82)
+	uv run pytest -m live_llm tests/integration/test_live_inbound_eval.py -s
 
 eval-intake: ## Score intake against the 22 NPF test cases - REAL Claude calls (~$1)
 	uv run pytest -m live_llm tests/integration/test_live_intake_eval.py -s
