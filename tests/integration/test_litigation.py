@@ -6,8 +6,9 @@ Setup (`to_suit_readiness`): a seeded case runs the real stages 01-04 (pre-deman
 mailed), the run is stopped while it waits out the pre-suit period, that deadline is marked as
 run, and the real playbook is started again at `suit_readiness`. This keeps the workflow clock
 and the database clock together (skipping 45 days on the test server would put every later
-court deadline 45 days out of step with the dates the court events carry). Court events are
-reported dated, as a person would; "N days ago" dates stand in for time passing.
+court deadline 45 days out of step with the dates the court events carry). A court event only
+counts inside its deadline's window, which opens on the e-file's local day, so these reports are
+dated that day. The one period that must run out (no answer) is skipped on the test server.
 """
 
 from __future__ import annotations
@@ -135,24 +136,26 @@ def waiting_at(step: str) -> Any:
 
 
 async def to_service(
-    env: dict[str, Any], number: str = "SYN-00002", *, filed_ago: int = 35
+    env: dict[str, Any], number: str = "SYN-00002"
 ) -> tuple[WorkflowHandle[Any, Any], UUID]:
+    """File and report the case number dated today, the day the e-file opens that window."""
     handle, target = await to_suit_readiness(env, number)
     await approve(env, handle, "attorney_suit_review")
     await approve(env, handle, "approve_complaint")  # attorney_signs: the attorney signs
     await approve(env, handle, "approve_service_instructions")
     await until(handle, waiting_at("await_case_number"))
-    await report(env, handle, "complaint_filed", ago=filed_ago, court_case_number=CASE_NUMBER,
+    await report(env, handle, "complaint_filed", court_case_number=CASE_NUMBER,
                  judge="Judge Example")  # fmt: skip
     await until(handle, waiting_at("await_service"))
     return handle, target
 
 
 async def to_answer_period(
-    env: dict[str, Any], number: str = "SYN-00002", *, served_ago: int = 0
+    env: dict[str, Any], number: str = "SYN-00002"
 ) -> tuple[WorkflowHandle[Any, Any], UUID]:
-    handle, target = await to_service(env, number, filed_ago=served_ago + 5)
-    await report(env, handle, "service_perfected", ago=served_ago, method="certified_mail")
+    """Serve today, so the report falls in the window the case number opened."""
+    handle, target = await to_service(env, number)
+    await report(env, handle, "service_perfected", method="certified_mail")
     return handle, target
 
 
@@ -254,10 +257,14 @@ async def test_no_answer_default_judgment_then_judgment_entered(env: dict[str, A
         ("L01", "final"), ("C01", "final"), ("C02", "final"),
     ]  # fmt: skip
 
-    # The clerk's case number; served 30 days ago: the answer period has run out.
-    await report(env, handle, "complaint_filed", ago=35, court_case_number=CASE_NUMBER)
+    # The clerk's case number, dated today (the e-file opened that window today). The answer
+    # period is 28 days, so the test server skips past it; the scrub stays fresh because its age
+    # is read from the database clock, which this skip does not move.
+    await report(env, handle, "complaint_filed", court_case_number=CASE_NUMBER)
     await until(handle, waiting_at("await_service"))
-    await report(env, handle, "service_perfected", ago=30, method="certified_mail")
+    await report(env, handle, "service_perfected", method="certified_mail")
+    await until(handle, waiting_at("await_answer"))
+    await env["temporal"].sleep(timedelta(days=35))
     await approve(env, handle, "scra_reviewed", email="reviewer@example.com")
     for step in ("approve_c04", "approve_c05", "approve_c06"):
         await approve(env, handle, step)
@@ -328,9 +335,9 @@ async def test_an_answer_goes_to_the_attorneys_contested_review(env: dict[str, A
     assert [d for d, _ in await documents(env, target)] == ["L01", "MID01", "C02"]
     suit = await lawsuit_of(env, target)
     assert suit["plaintiff_snapshot"].startswith("Midland Funding LLC")
-    await report(env, handle, "complaint_filed", ago=3, court_case_number=CASE_NUMBER)
+    await report(env, handle, "complaint_filed", court_case_number=CASE_NUMBER)
     await until(handle, waiting_at("await_service"))
-    await report(env, handle, "service_perfected", ago=1, method="ordinary_mail")
+    await report(env, handle, "service_perfected", method="ordinary_mail")
     await until(handle, waiting_at("await_answer"))
 
     with pytest.raises(WorkflowUpdateFailedError):  # the answer type is required
@@ -412,11 +419,11 @@ async def test_the_counterclaim_reply_closes_its_background_deadline(env: dict[s
 
 
 async def test_unclaimed_certified_mail_is_re_served_by_ordinary_mail(env: dict[str, Any]) -> None:
-    handle, target = await to_service(env, filed_ago=20)
-    await report(env, handle, "certified_mail_unclaimed", ago=5)
+    handle, target = await to_service(env)
+    await report(env, handle, "certified_mail_unclaimed")
     await approve(env, handle, "approve_reissue")
     await until(handle, waiting_at("await_service"))  # waiting again; the old report is used
-    await report(env, handle, "service_perfected", ago=1, method="ordinary_mail")
+    await report(env, handle, "service_perfected", method="ordinary_mail")
     await until(handle, waiting_at("await_answer"))
     ran = [s for s, _ in await steps(env, target)]
     assert ran.count("await_service") == 2 and "file_reissue" in ran
@@ -431,13 +438,13 @@ async def test_unclaimed_certified_mail_is_re_served_by_ordinary_mail(env: dict[
 
 
 async def test_refused_service_files_c03_and_failed_service_escalates(env: dict[str, Any]) -> None:
-    handle, target = await to_service(env, filed_ago=20)
-    await report(env, handle, "service_refused", ago=4, method="certified_mail",
-                 ordinary_mail_on=days_ago(3).isoformat())  # fmt: skip
+    handle, target = await to_service(env)
+    await report(env, handle, "service_refused", method="certified_mail",
+                 ordinary_mail_on=days_ago(0).isoformat())  # fmt: skip
     await approve(env, handle, "approve_c03")
     await until(handle, waiting_at("await_service"))
     assert [d for d, _ in await documents(env, target)][-1] == "C03"
-    await report(env, handle, "service_failed", ago=1)
+    await report(env, handle, "service_failed")
     progress = await until(handle, lambda p: p.state == "escalated")
     assert "await_service: service_failed" in (progress.escalation_reason or "")
     await handle.terminate("test done")
