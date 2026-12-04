@@ -36,7 +36,7 @@ from tests.integration.test_lifecycle import (  # noqa: F401 - fixtures
     until,
     user,
 )
-from tests.integration.test_litigation import report, to_answer_period, to_service
+from tests.integration.test_litigation import days_ago, report, to_answer_period, to_service
 from tests.support.fake_inbound_agent import FIXTURES, fake_inbound_model, labels
 
 pytestmark = pytest.mark.integration
@@ -179,7 +179,10 @@ async def test_an_answer_in_the_answer_period_holds_then_goes_to_contested_revie
     assert await holds(env, target, "answer_reported") == ["active"]
     still = await life.query(CaseLifecycleWorkflow.progress)
     assert still.step == "await_answer"  # unverified: nothing moves
-    await decide_item(env, handle, "confirm", "reviewer@example.com")
+    # The paper is dated 2026-11-19, before this case was served (the e-file is today).
+    # A verified answer only ends the period when it falls in that window, so the reviewer
+    # dates it today.
+    await decide_item(env, handle, "correct", "reviewer@example.com", occurred_on=days_ago(0))
     await until(life, at_approval("attorney_contested_review"))
     [suit] = await fetch(env, "SELECT status FROM lawsuits WHERE case_id = $1", target)
     assert suit["status"] == "answered"
@@ -194,7 +197,11 @@ async def test_an_unverified_answer_never_lets_a_default_judgment_through(
 ) -> None:
     life, target = await to_service(env, real_id=True)
     await ingest(env, "court/answer_denial.pdf")  # proposed, never verified
-    await report(env, life, "service_perfected", ago=30, method="certified_mail")
+    # Served today: a service dated before the e-file is outside the window. The answer
+    # period is 28 days, so the test server skips past it. The unverified answer still blocks.
+    await report(env, life, "service_perfected", method="certified_mail")
+    await until(life, lambda p: p.state == "waiting" and p.step == "await_answer")
+    await env["temporal"].sleep(timedelta(days=35))
     progress = await until(life, at_approval("scra_reviewed"))  # the answer period ran out
     await decide(env, progress.pending_approval_id, "reviewer@example.com", "approve")
     blocked = await until(life, lambda p: p.state == "blocked")
