@@ -1121,6 +1121,10 @@ export interface components {
         };
         /** DecisionBody */
         DecisionBody: {
+            /** Choices */
+            choices?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Decision
              * @enum {string}
@@ -1482,6 +1486,10 @@ export interface components {
         };
         /** ReportEventBody */
         ReportEventBody: {
+            /** Details */
+            details?: {
+                [key: string]: unknown;
+            } | null;
             /** Event Type */
             event_type: string;
             /** Note */

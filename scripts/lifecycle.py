@@ -2,8 +2,9 @@
 
   make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]   start (needs `make worker`)
   make case-status case=SYN-00002                                where is it, what happened
-  make case-event case=SYN-00002 event=dispute_received by=operator@example.com [note="..."]
-      [occurred_on=YYYY-MM-DD]   (required for dated events; events may open no hold)
+  make case-event case=SYN-00002 event=dispute_received by=operator@example.com \
+      occurred_on=YYYY-MM-DD details='{"channel":"mail","disputes":["amount"]}'
+      (dated events need occurred_on; a dispute also needs channel and disputes)
   make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
   make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
 Approvals: `make approvals` / `make decide ...` (same as for agent proposals).

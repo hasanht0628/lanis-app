@@ -34,7 +34,7 @@ from app.core.errors import (
 from app.db.models import AgentPlan, AgentTask, Approval, Case, CaseEvent, User
 from app.db.session import Database
 from app.rules.repository import load_rule_set
-from app.services.disputes import CHOICES_SPEC, check_choices, subject_refs
+from app.services.disputes import CHOICES_SPEC, check_choices, latest_response_choice, subject_refs
 from app.services.document_approvals import (
     apply_document_decision,
     approval_task,
@@ -186,11 +186,7 @@ async def record_decision(
             if document is not None:
                 await apply_document_decision(session, approval, document, status)
             if choices is not None and task is not None:
-                context = (
-                    await session.get(AgentTask, UUID(refs["context_task_id"]))
-                    if refs.get("context_task_id")
-                    else None
-                )
+                context = await latest_response_choice(session, task)
                 await session.execute(
                     update(AgentTask)
                     .where(AgentTask.id == task.id)

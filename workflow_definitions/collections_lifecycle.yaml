@@ -211,10 +211,12 @@ stages:
   # opens dispute_pending, which routes here and comes back with `return` (D43, D44).
   - key: dispute_response
     title: Dispute or validation request response
+    # One pass per open dispute. The default of 3 would stop the fourth dispute in one entry.
     steps:
       - id: apply_dispute_hold
         kind: action
         title: Classify the dispute (timely? written?) and set its hold by rule
+        max_visits: 100
         action: classify_dispute_hold
         outcomes:
           kept: next # timely and written: all collection stays stopped
@@ -225,6 +227,7 @@ stages:
       - id: choose_dispute_response
         kind: check
         title: Which letter answers it (rule disputes.response)
+        max_visits: 100
         check: dispute_response
         outcomes:
           staff: step:generate_dispute_response # L03: no attorney choice needed
@@ -233,6 +236,7 @@ stages:
       - id: attorney_dispute_review
         kind: approval
         title: "Attorney: confirm the response, pick the enclosures"
+        max_visits: 100
         approval_rule: disputes.approval.response
         choices: dispute_response
         outcomes:
@@ -243,6 +247,7 @@ stages:
       - id: generate_dispute_response
         kind: document
         title: Build the dispute response letter (chosen template)
+        max_visits: 100
         templates: [L02, L03, L04, L18]
         template_from: [attorney_dispute_review, choose_dispute_response]
         capabilities: [send_dispute_response]
@@ -252,6 +257,7 @@ stages:
       - id: approve_dispute_response
         kind: document_approval
         title: Approve the dispute response (the exact PDF)
+        max_visits: 100
         document_step: generate_dispute_response
         outcomes:
           approved: next
@@ -262,6 +268,7 @@ stages:
       - id: deliver_dispute_response
         kind: integration
         title: Deliver the response and its enclosures (channel by firm rule; mail now)
+        max_visits: 100
         provider: delivery
         operation: deliver_document
         capabilities: [send_dispute_response]
@@ -275,6 +282,7 @@ stages:
       - id: release_dispute_hold
         kind: action
         title: Release the answered dispute's holds (rule disputes.release_on_mailing)
+        max_visits: 100
         action: release_dispute_holds
         outcomes:
           released: next
@@ -282,6 +290,7 @@ stages:
       - id: more_disputes
         kind: check
         title: Another dispute still open?
+        max_visits: 100
         check: open_disputes
         outcomes:
           more: step:apply_dispute_hold

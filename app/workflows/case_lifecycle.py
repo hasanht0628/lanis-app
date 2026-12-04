@@ -347,6 +347,11 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             **ACTIVITY,
         )
         self._resume = target
+        # Resuming out of this stage drops the side stage's return point, so a later dispute
+        # cannot send the case back to the step it interrupted. Staying in the stage (resume
+        # the review) still returns there when the stage ends (D43).
+        if target.kind != "return" and target.stage != self._stage:
+            self._return_to = None
         return recorded
 
     @resume.validator
@@ -420,11 +425,11 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         escalation_reason = ""
         while True:
             if self._interrupt is not None:
-                # A returning hold remembers where the case was (the step to run next, or the
-                # one it interrupted, which runs again); any other routing drops that point.
+                # A returning hold remembers the step it interrupted. Any other routing, including
+                # a returning hold that arrives while the case is escalated, drops that point.
                 if self._interrupt_returns and target.kind == "step":
                     self._return_to = target
-                elif not self._interrupt_returns:
+                else:
                     self._return_to = None
                 target, self._interrupt = self._interrupt, None
                 self._interrupt_returns = False
@@ -435,7 +440,13 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                     escalation_reason = "`return` with no point to return to"
                     target = Target("escalate")
                 else:
-                    target, self._return_to = self._return_to, None
+                    returning = self._return_to
+                    self._return_to = None
+                    # D43 re-runs the interrupted step. That re-run is the dispute's return,
+                    # not another visit toward the step's loop guard.
+                    if returning.stage and returning.step:
+                        self._visits.pop(f"{returning.stage}/{returning.step}", None)
+                    target = returning
             if target.kind == "end":
                 assert target.name is not None
                 return await self._end(target.name)
@@ -443,6 +454,11 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 target = await self._escalate(escalation_reason or "escalated")
                 continue
             assert target.stage is not None and target.step is not None
+            # Each entry to the dispute stage is a new dispute. Visits from the last one
+            # would otherwise stop the next (the in-stage loop uses a high max_visits).
+            if target.stage == "dispute_response" and target.stage != self._stage:
+                for key in [k for k in self._visits if k.startswith("dispute_response/")]:
+                    del self._visits[key]
             if workflow.info().is_continue_as_new_suggested():
                 await workflow.wait_condition(workflow.all_handlers_finished)
                 workflow.continue_as_new(

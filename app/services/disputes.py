@@ -107,7 +107,11 @@ def classify(
     reasons = [f"{dispute.channel}: {'written' if written else 'oral'} (disputes.written_channels)"]
     if validation_end is None:
         timely = written and rules["disputes.timely"].get("when_unknown") == "timely"
-        reasons.append("no stored validation end date: treated as timely (disputes.timely, D48)")
+        reasons.append(
+            "no stored validation end date: treated as timely (disputes.timely, D48)"
+            if timely
+            else "no stored validation end date: not timely (disputes.timely, D48)"
+        )
     else:
         timely = written and dispute.received_on <= validation_end
         reasons.append(
@@ -436,6 +440,22 @@ async def _release(
 # ---------------------------------------------------------------- the attorney's choices (D45)
 
 
+async def latest_response_choice(session: AsyncSession, task: AgentTask) -> AgentTask | None:
+    """The latest completed `choose_dispute_response` in this plan, if there is one."""
+    if task.plan_id is None:
+        return None
+    return await session.scalar(
+        select(AgentTask)
+        .where(
+            AgentTask.plan_id == task.plan_id,
+            AgentTask.input_refs["step"].astext == "choose_dispute_response",
+            AgentTask.status == "completed",
+        )
+        .order_by(AgentTask.completed_at.desc())
+        .limit(1)
+    )
+
+
 async def check_choices(
     session: AsyncSession,
     settings: Settings | None,
@@ -447,11 +467,9 @@ async def check_choices(
 
     if not isinstance(choices, dict):
         raise ConflictError("This approval needs choices: response, enclosures, answer")
-    context = (
-        await session.get(AgentTask, UUID(task.result_refs["context_task_id"]))
-        if ((task.result_refs or {}).get("context_task_id"))
-        else None
-    )
+    # The approval's context task is the choose step only when this approval runs straight
+    # after it. A resume or continue-as-new points it elsewhere, so use the latest choose.
+    context = await latest_response_choice(session, task)
     refs = (context.result_refs or {}) if context else {}
     allowed = [a for a in str(refs.get("allowed", "")).split(",") if a]
     response = choices.get("response") or refs.get("template")
@@ -461,7 +479,11 @@ async def check_choices(
     needs = rules.get("disputes.response", {}).get("needs_enclosures", [])
     enclosures = []
     for raw in choices.get("enclosures") or []:
-        document = await session.get(Document, UUID(str(raw)))
+        try:
+            document_id = UUID(str(raw))
+        except (TypeError, ValueError):
+            raise ConflictError(f"Enclosure {raw} is not a document id") from None
+        document = await session.get(Document, document_id)
         if (
             document is None
             or document.case_id != task.case_id
@@ -517,6 +539,7 @@ __all__ = [
     "choose_response",
     "classify",
     "classify_dispute_hold",
+    "latest_response_choice",
     "open_disputes",
     "release_dispute_holds",
     "validation_end_date",

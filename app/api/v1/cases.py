@@ -24,6 +24,7 @@ class ReportEventBody(BaseModel):
     event_type: str = Field(min_length=1, max_length=100)
     note: str | None = Field(default=None, max_length=2000)
     occurred_on: date | None = None  # dated events: the day it happened
+    details: dict[str, Any] | None = None  # structured fields, e.g. channel and disputes
 
 
 class NotesBody(BaseModel):
@@ -93,6 +94,7 @@ async def report_event(
     result = await case_actions.report_event(
         await temporal.client(), case_id, event_type=body.event_type,
         user_id=principal.user_id, note=body.note, occurred_on=body.occurred_on,
+        details=body.details,
     )  # fmt: skip
     return ActionResult(detail=result)
 

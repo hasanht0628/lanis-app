@@ -50,6 +50,9 @@ def test_timely_and_written(
     found = run(dispute(channel=channel, day=day), end=end)
     assert (found.written, found.timely, found.hold) == (written, timely, hold)
     assert found.reasons  # every classification explains itself
+    if end is None:  # the audit line has to match the flag (oral is not "treated as timely")
+        text = "treated as timely" if timely else "not timely"
+        assert any(text in reason for reason in found.reasons)
 
 
 def test_an_unknown_channel_is_refused() -> None:

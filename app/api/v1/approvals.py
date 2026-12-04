@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -25,6 +26,7 @@ class ReviewTimeBody(BaseModel):
 class DecisionBody(BaseModel):
     decision: Decision
     notes: str | None = Field(default=None, max_length=4000)
+    choices: dict[str, Any] | None = None  # structured choices when the approval asks for them
 
 
 @router.get("", response_model=list[ApprovalItem])
@@ -64,6 +66,7 @@ async def decide(
         reviewer_user_id=principal.user_id,
         decision=body.decision,
         notes=body.notes,
+        choices=body.choices,
     )
 
 

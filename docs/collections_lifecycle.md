@@ -433,7 +433,6 @@ make approvals                                 # pending approvals
 make doc-approvals                             # documents waiting for approval (exact PDF + sha256)
 make doc-show document=<id> by=attorney@example.com   # write the PDF to .data/review/ to read it
 make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."
-make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."
 make case-event case=<case> event=<dated event> by=<email> occurred_on=2026-11-20   # dated events
 make case-event case=SYN-00002 event=dispute_received by=operator@example.com occurred_on=2026-11-20 details='{"channel": "mail", "disputes": ["amount"]}'
 make doc-attach case=SYN-00002 file=agreement.pdf kind=agreement title="Loan agreement" by=reviewer@example.com
