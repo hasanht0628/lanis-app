@@ -250,6 +250,36 @@ def test_missing_rule_fails() -> None:
     assert any(f"no firm rule {PERIOD_END_RULE}" in p for p in problems(no_rules))
 
 
+def test_an_older_period_end_rule_still_counts() -> None:
+    """Documents built as of a date before the calendar re-sync keep the old parameter shape."""
+    period = facts().rules[PERIOD_END_RULE]
+    legacy = dataclasses.replace(
+        period,
+        parameters={
+            "assumed_receipt_business_days": 5,
+            "period_days": 30,
+            "extra_days": 0,
+            "roll_forward": False,
+            "legal_public_holidays": {"2026": ["2026-11-26"]},
+        },
+    )
+    data, _, _ = build_from_facts(facts(rules={**facts().rules, PERIOD_END_RULE: legacy}), L01)
+    assert data["validation"] == {"end_date": "January 2, 2027"}
+
+    bare = dataclasses.replace(
+        period,
+        parameters={
+            "assumed_receipt_business_days": 5,
+            "period_days": 30,
+            "legal_public_holidays": {},
+        },
+    )
+    assert any(
+        "legal public holiday list for 2026" in p
+        for p in problems(facts(rules={**facts().rules, PERIOD_END_RULE: bare}))
+    )
+
+
 def test_end_date_needs_the_holiday_list_for_every_year_it_touches() -> None:
     late = facts(as_of=datetime(2027, 12, 28, 15, 0, tzinfo=UTC))  # window runs into 2028
     assert any("has no closed dates for 2028" in p for p in problems(late))

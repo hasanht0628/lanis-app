@@ -161,11 +161,16 @@ class AwaitInput(BaseModel):
 class SeenEvent(BaseModel):
     event_id: UUID
     event_type: str
+    occurred_on: date | None = None  # dated events: the day it happened
 
 
 class AwaitOpened(BaseModel):
     deadline: DeadlineInfo
-    already: SeenEvent | None = None  # a verified event since the counting start, before due
+    # Verified, and dated from start_on through the deadline's due date.
+    already: SeenEvent | None = None
+    start_on: date  # counting start's calendar day in the case time zone
+    # Events that already resolved an earlier run of this same deadline.
+    consumed: list[UUID] = Field(default_factory=list)
 
 
 class CloseDeadlineInput(BaseModel):
@@ -238,6 +243,8 @@ class OpenHoldInput(BaseModel):
     source_task_id: UUID | None = None
     event_type: str | None = None
     reported_by_user_id: UUID | None = None
+    # Roles the event itself allows. Empty: the fixed reporter list (step-opened holds).
+    reported_by_roles: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None, max_length=2000)
 
 

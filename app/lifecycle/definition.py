@@ -26,8 +26,9 @@ Pure (no I/O): also imported by workflow code.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -233,16 +234,26 @@ def after_hold(spec: WorkflowSpec, hold: Target) -> Target:
 # ---------------------------------------------------------------- validation
 
 
+class DeadlineRule(Protocol):
+    """The parts of a firm rule an await step's deadline rule must have."""
+
+    enforcement_type: str
+    parameters: Mapping[str, Any]
+
+
 def validate_definition(
     spec: WorkflowSpec,
     *,
     rule_keys: set[str] | None = None,
     required_holds: set[str] | None = None,
+    rules: Mapping[str, DeadlineRule] | None = None,
 ) -> list[str]:
     """Every problem found (empty list: valid).
 
-    `rule_keys`: policy rules in force, if known. `required_holds`: hold types other parts of the
-    system open (e.g. intake rules' `hold`), which this definition must therefore define.
+    `rule_keys`: policy rules in force, if known. `rules`: those rules, when their parameters are
+    known, so an await's deadline rule can be checked to actually be one. `required_holds`: hold
+    types other parts of the system open (e.g. intake rules' `hold`), which this definition must
+    therefore define.
     """
     problems: list[str] = []
     for hold_type in sorted((required_holds or set()) - set(spec.holds)):
@@ -290,7 +301,7 @@ def validate_definition(
         if len(ids) != len(set(ids)):
             problems.append(f"stage {stage.key}: duplicate step id")
         for step in stage.steps:
-            problems += _validate_step(spec, stage, step, rule_keys)
+            problems += _validate_step(spec, stage, step, rule_keys, rules)
         problems += _validate_document_flow(stage)
 
     if not problems:
@@ -312,8 +323,28 @@ _KIND_FIELD = {
 _ALL_KIND_FIELDS = {f for fields in _KIND_FIELD.values() for f in fields}
 
 
+def _deadline_rule_problems(where: str, ref: str, rule: DeadlineRule) -> list[str]:
+    """An await's rule must be a deadline counted from an event, through the end of the due date."""
+    params = rule.parameters or {}
+    found: list[str] = []
+    if rule.enforcement_type != "deadline_check":
+        found.append(f"{where}: rule {ref!r} is not a deadline rule")
+    if not params.get("from_event"):
+        found.append(f"{where}: rule {ref!r} has no from_event")
+    count = params.get("count")
+    if not isinstance(count, list) or not count:
+        found.append(f"{where}: rule {ref!r} has no count")
+    if params.get("takes_effect") != "end_of_day":
+        found.append(f"{where}: rule {ref!r} must run out at the end of the due date")
+    return found
+
+
 def _validate_step(
-    spec: WorkflowSpec, stage: Stage, step: Step, rule_keys: set[str] | None
+    spec: WorkflowSpec,
+    stage: Stage,
+    step: Step,
+    rule_keys: set[str] | None,
+    rules: Mapping[str, DeadlineRule] | None = None,
 ) -> list[str]:
     where = f"{stage.key}/{step.id}"
     problems: list[str] = []
@@ -347,6 +378,10 @@ def _validate_step(
     timed = step.kind in ("approval", "wait", "await")
     if timed and rule_keys is not None and step.ref not in rule_keys:
         problems.append(f"{where}: rule {step.ref!r} is not in force")
+    if step.kind == "await" and rules is not None and isinstance(step.ref, str):
+        shape = rules.get(step.ref)
+        if shape is not None:
+            problems.extend(_deadline_rule_problems(where, step.ref, shape))
     if step.kind == "agent" and not step.params.get("checklist"):
         problems.append(f"{where}: an agent step needs params.checklist")
 

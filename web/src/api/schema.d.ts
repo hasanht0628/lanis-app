@@ -1486,6 +1486,8 @@ export interface components {
             event_type: string;
             /** Note */
             note?: string | null;
+            /** Occurred On */
+            occurred_on?: string | null;
         };
         /** ResumeBody */
         ResumeBody: {

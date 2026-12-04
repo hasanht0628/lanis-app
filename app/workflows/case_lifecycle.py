@@ -25,7 +25,7 @@ Workflow id `lifecycle-<case uuid>`: one lifecycle per case at a time.
 from __future__ import annotations
 
 import contextlib
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -202,6 +202,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         definition = spec.events[event.event_type]
         assert self._case_id is not None
         recorded: EventRecorded | None = None
+        late_reason: str | None = None
         if workflow.patched("record-reported-events"):
             # Every report is a case event named after the event (who may report it is checked
             # there); an await step can then find it. Unverified reports resolve nothing (D35).
@@ -225,20 +226,24 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             )
             if recorded.verified:
                 self._event_seq += 1
-                seen = SeenEvent(event_id=recorded.event_id, event_type=event.event_type)
-                self._reported.append((self._event_seq, seen))
-            if recorded.late_for_deadline and self._state != "ended" and self._interrupt is None:
-                # D33: it happened before a deadline that has already run out: a person decides.
-                self._interrupt = parse_transition(
-                    "escalate", spec, self._stage or spec.start_stage, None
+                seen = SeenEvent(
+                    event_id=recorded.event_id,
+                    event_type=event.event_type,
+                    occurred_on=event.occurred_on,
                 )
-                self._interrupt_reason = (
+                self._reported.append((self._event_seq, seen))
+            # D33: it happened before a deadline that has already run out: a person decides.
+            # Applied after hold routing so a hold opened by the same report cannot drop it.
+            late_reason = None
+            if recorded.late_for_deadline and self._state != "ended":
+                late_reason = (
                     f"{event.event_type} happened on or before deadline "
                     f"{recorded.late_for_deadline}, but was reported after it ran out"
                 )
             # D40: an unverified report can make a case safer, never move it forward - it still
             # opens its hold (a hold only stops actions), but it resolves no await (above).
             if definition.hold is None:
+                self._prefer_late_escalation(spec, late_reason)
                 return EventReported(
                     event_type=event.event_type,
                     event_id=recorded.event_id,
@@ -258,6 +263,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 source="event",
                 event_type=event.event_type,
                 reported_by_user_id=event.reported_by_user_id,
+                reported_by_roles=list(definition.reported_by),
                 note=event.note
                 if recorded is None or recorded.verified
                 else f"(unverified {event.source} report) {event.note or ''}".strip(),
@@ -270,6 +276,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 hold_spec.on_open, spec, self._stage or spec.start_stage, None
             )
             self._interrupt_reason = f"{hold_type} hold opened ({event.event_type})"
+        if recorded is not None:
+            self._prefer_late_escalation(spec, late_reason)
         return EventReported(
             event_type=event.event_type,
             hold=hold,
@@ -726,10 +734,38 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             refs={"deadline_id": str(info.deadline_id)},
         )
 
-    def _seen_since(self, events: list[str], seq: int) -> SeenEvent | None:
-        """The first verified awaited event reported after sequence number `seq`."""
+    def _prefer_late_escalation(self, spec: Any, late_reason: str | None) -> None:
+        """A late report escalates even when a hold route, or an earlier interrupt, is pending.
+
+        The hold still opens. Its route is named in the escalation reason so it is not lost.
+        """
+        if late_reason is None or self._state == "ended":
+            return
+        previous = self._interrupt_reason if self._interrupt is not None else None
+        self._interrupt = parse_transition("escalate", spec, self._stage or spec.start_stage, None)
+        self._interrupt_reason = late_reason if not previous else f"{late_reason}; {previous}"
+
+    def _seen_since(
+        self,
+        events: list[str],
+        seq: int,
+        start_on: date,
+        due_on: date,
+        consumed: set[UUID] | None = None,
+    ) -> SeenEvent | None:
+        """The first verified awaited event reported after `seq` and dated inside the window.
+
+        `consumed` are events an earlier run of this deadline already resolved on.
+        """
+        used = consumed or set()
         for number, seen in self._reported:
-            if number > seq and seen.event_type in events:
+            if (
+                number > seq
+                and seen.event_id not in used
+                and seen.event_type in events
+                and seen.occurred_on is not None
+                and start_on <= seen.occurred_on <= due_on
+            ):
                 return seen
         return None
 
@@ -752,7 +788,12 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             **ACTIVITY,
         )
         deadline = opened.deadline
-        matched = opened.already or self._seen_since(events, began)
+        if deadline.due_date is None:
+            raise RuntimeError(f"{deadline.rule_ref}: the deadline has no due date")
+        consumed = set(opened.consumed)
+        matched = opened.already or self._seen_since(
+            events, began, opened.start_on, deadline.due_date, consumed
+        )
         if matched is None and self._interrupt is None:
             self._state = "waiting"
             self._waiting_until = deadline.due_at
@@ -763,28 +804,43 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                     await workflow.wait_condition(
                         lambda: (
                             self._interrupt is not None
-                            or self._seen_since(events, began) is not None
+                            or self._seen_since(
+                                events, began, opened.start_on, deadline.due_date, consumed
+                            )
+                            is not None
                         ),
                         timeout=remaining,
                     )
             self._waiting_until = None
             self._state = "running"
-            matched = self._seen_since(events, began)
+            matched = self._seen_since(events, began, opened.start_on, deadline.due_date, consumed)
         if self._interrupt is not None:
             await self._close_deadline(deadline.deadline_id, "cancelled", "interrupted", None)
             return StepResult(outcome=INTERRUPTED)
         if matched is not None:
             await self._close_deadline(deadline.deadline_id, "cancelled", "event", matched)
-            return StepResult(
-                outcome=matched.event_type,
-                detail=f"{matched.event_type} before {deadline.due_at.isoformat()}",
-                refs={"deadline_id": str(deadline.deadline_id), "event_id": str(matched.event_id)},
-            )
+            return self._event_result(deadline, matched)
         await self._close_deadline(deadline.deadline_id, "completed", "elapsed", None)
+        # A report can land while that close is running. The deadline is already completed,
+        # so look once more: an in-window event still decides the step.
+        matched = self._seen_since(events, began, opened.start_on, deadline.due_date, consumed)
+        if matched is not None:
+            reason = self._interrupt_reason or ""
+            if "reported after it ran out" in reason and "hold opened" not in reason:
+                self._interrupt = None
+                self._interrupt_reason = None
+            return self._event_result(deadline, matched)
         return StepResult(
             outcome=ELAPSED,
             detail=f"no {', '.join(events)} by {deadline.due_at.isoformat()} ({deadline.rule_ref})",
             refs={"deadline_id": str(deadline.deadline_id)},
+        )
+
+    def _event_result(self, deadline: Any, matched: SeenEvent) -> StepResult:
+        return StepResult(
+            outcome=matched.event_type,
+            detail=f"{matched.event_type} before {deadline.due_at.isoformat()}",
+            refs={"deadline_id": str(deadline.deadline_id), "event_id": str(matched.event_id)},
         )
 
     async def _close_deadline(

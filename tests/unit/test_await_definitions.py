@@ -16,8 +16,28 @@ from tests.support.intake_fixtures import RULES_DIR
 RULE_KEYS = {r["rule_key"] for r in read_rule_files(RULES_DIR)} | {TEST_RULE["rule_key"]}
 
 
-def problems(data: dict[str, Any], rule_keys: set[str] | None = RULE_KEYS) -> list[str]:
-    return validate_definition(WorkflowSpec.model_validate(data), rule_keys=rule_keys)
+class _Rule:
+    def __init__(self, enforcement_type: str, parameters: dict[str, Any]) -> None:
+        self.enforcement_type = enforcement_type
+        self.parameters = parameters
+
+
+ANSWER_PERIOD = _Rule(
+    "deadline_check",
+    {
+        "from_event": "service_completed",
+        "count": [{"days": 28, "unit": "calendar_days"}],
+        "takes_effect": "end_of_day",
+    },
+)
+
+
+def problems(
+    data: dict[str, Any],
+    rule_keys: set[str] | None = RULE_KEYS,
+    rules: dict[str, _Rule] | None = None,
+) -> list[str]:
+    return validate_definition(WorkflowSpec.model_validate(data), rule_keys=rule_keys, rules=rules)
 
 
 def await_step(data: dict[str, Any]) -> dict[str, Any]:
@@ -63,6 +83,29 @@ def test_an_event_no_one_may_report_is_rejected() -> None:
     data = playbook()
     data["events"]["answer_filed"]["reported_by"] = ["clerk"]
     assert any("unknown role 'clerk'" in p for p in problems(data))
+
+
+def test_an_await_rule_must_be_a_deadline_counted_from_an_event() -> None:
+    valid = playbook()
+    assert problems(valid, rules={DEADLINE_RULE: ANSWER_PERIOD}) == []
+
+    calendar = playbook()
+    await_step(calendar)["deadline_rule"] = "calendar.us_federal_holidays"
+    found = problems(
+        calendar,
+        rule_keys=RULE_KEYS | {"calendar.us_federal_holidays"},
+        rules={"calendar.us_federal_holidays": _Rule("informational", {"years": {}})},
+    )
+    assert any("is not a deadline rule" in p for p in found)
+
+    shapeless = playbook()
+    found = problems(
+        shapeless,
+        rules={DEADLINE_RULE: _Rule("deadline_check", {"takes_effect": "start_of_day"})},
+    )
+    assert any("has no from_event" in p for p in found)
+    assert any("has no count" in p for p in found)
+    assert any("end of the due date" in p for p in found)
 
 
 def test_an_awaited_event_must_be_dated() -> None:

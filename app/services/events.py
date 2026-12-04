@@ -8,8 +8,8 @@ whether or not it opens a hold, so an await step can find it later:
 * `occurred_at` is when it really happened: for a `dated` event the reported `occurred_on`, as
   the start of that day in the case's time zone (the report time stays in `recorded_at`); for
   other events, the moment it was reported;
-* `payload.verified`: a person's report is verified; an agent / vendor report of an event that
-  `needs_verification` is recorded as unverified and resolves nothing until piece 5 verifies it.
+* `payload.verified`: a person's report is verified. An agent or vendor report is unverified
+  until piece 5 verifies it, even when `needs_verification` is left at its default.
 
 If a dated event happened on or before an elapsed deadline that was waiting for it, the result
 says so (`late_for_deadline`): the workflow escalates instead of ignoring it (D33).
@@ -51,7 +51,9 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
             actor_type, actor_id = "human", user.id
         else:
             actor_type = "agent" if params.source == "agent" else "vendor"
-        verified = params.source == "person" or not params.needs_verification
+        # Piece 5 is what verifies a feed. Until then a non-person report never counts as verified,
+        # so a vendor return cannot resolve an await or start a deadline on its own.
+        verified = params.source == "person"
         now = await session.scalar(select(func.now()))
         occurred_at = now
         if params.dated:

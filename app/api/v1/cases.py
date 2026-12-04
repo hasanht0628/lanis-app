@@ -3,7 +3,7 @@ take on a running lifecycle (report an event, release a hold, resume an escalate
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +23,7 @@ router = APIRouter(prefix="/cases", tags=["cases"])
 class ReportEventBody(BaseModel):
     event_type: str = Field(min_length=1, max_length=100)
     note: str | None = Field(default=None, max_length=2000)
+    occurred_on: date | None = None  # dated events: the day it happened
 
 
 class NotesBody(BaseModel):
@@ -91,7 +92,7 @@ async def report_event(
 ) -> ActionResult:
     result = await case_actions.report_event(
         await temporal.client(), case_id, event_type=body.event_type,
-        user_id=principal.user_id, note=body.note,
+        user_id=principal.user_id, note=body.note, occurred_on=body.occurred_on,
     )  # fmt: skip
     return ActionResult(detail=result)
 

@@ -68,10 +68,11 @@ PLAYBOOK: dict[str, Any] = {
                     "kind": "await",
                     "title": "Wait for the answer or the answer period",
                     "deadline_rule": DEADLINE_RULE,
-                    "events": ["answer_filed", "counterclaim_filed"],
+                    "events": ["answer_filed", "counterclaim_filed", "held_filing"],
                     "outcomes": {
                         "answer_filed": "end:answered",
                         "counterclaim_filed": "end:counterclaimed",
+                        "held_filing": "end:routed",
                         "elapsed": "next",
                     },
                 },
@@ -103,6 +104,17 @@ PLAYBOOK: dict[str, Any] = {
             "reported_by": ["attorney"],
             "needs_verification": True,
             "dated": True,
+        },
+        "held_filing": {
+            "title": "Filing that also opens a hold",
+            "hold": "bankruptcy",
+            "reported_by": ["operator"],
+            "dated": True,
+        },
+        "viewer_notice": {
+            "title": "Notice from the client",
+            "hold": "dispute",
+            "reported_by": ["client_viewer"],
         },
         "bankruptcy_notice": {
             "title": "Bankruptcy notice",
