@@ -1338,6 +1338,10 @@ export interface components {
         };
         /** LifecycleProgress */
         LifecycleProgress: {
+            /** Background */
+            background?: {
+                [key: string]: string;
+            };
             /** Blocked By */
             blocked_by?: string[];
             /** Ending */
