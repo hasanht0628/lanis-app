@@ -17,6 +17,7 @@ gets a `<name>.elapsed` event.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
@@ -71,6 +72,21 @@ def _require_await_deadline(rule: CountingRule, ref: str) -> None:
 def _local_day(moment: datetime, timezone: str) -> date:
     """The calendar day of `moment` in `timezone`. `due_date` counts from this day."""
     return moment.astimezone(ZoneInfo(timezone)).date()
+
+
+def served_by_mail(payload: Mapping[str, Any] | None) -> bool:
+    """Whether the counting-start event was service by mail.
+
+    Reported fields live under `details` (`served_by_mail: yes` on counterclaim_filed). A
+    top-level `by_mail` is still honored for events recorded that way.
+    """
+    body = payload or {}
+    details = body.get("details")
+    if not isinstance(details, Mapping):
+        details = {}
+    if body.get("by_mail") or details.get("by_mail"):
+        return True
+    return details.get("served_by_mail") == "yes"
 
 
 def _seen_event(event: CaseEvent) -> SeenEvent:
@@ -149,7 +165,7 @@ async def _open(
             parsed,
             zone,
             calendar,
-            by_mail=bool((source.payload or {}).get("by_mail")),
+            by_mail=served_by_mail(source.payload),
             rule_ref=rule.ref,
             start_label=f"{from_event} ({source.id})",
         )

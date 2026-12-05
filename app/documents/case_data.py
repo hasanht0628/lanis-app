@@ -918,6 +918,15 @@ class _Court:
         filed = self.lawsuit.filed_at
         return local_date(filed, self.c.timezone) if filed else self.c.letter_date
 
+    def _service_snapshot(self, name: str) -> Any:
+        """The method frozen when the suit opened. Missing keys fall back to the live rule,
+        which is also what a document sees before any suit exists."""
+        stored = self.lawsuit.metadata.get("service") or {}
+        if isinstance(stored, Mapping) and stored.get(name) not in (None, ""):
+            return stored[name]
+        rule_name = "first_method" if name == "method" else name
+        return self.c.rule(SERVICE_RULE).get(rule_name)
+
     def service_method(self) -> str:
         perfected = self.lawsuit.latest("service_perfected")
         if perfected is not None:
@@ -925,7 +934,19 @@ class _Court:
             if not label:
                 raise Missing("the service_perfected report has no known method")
             return label
-        return name_text(self.c.rule(SERVICE_RULE).get("first_method"), "first service method")
+        return name_text(self._service_snapshot("method"), "first service method")
+
+    def ordinary_mail_waiver(self) -> bool:
+        stored = self.lawsuit.metadata.get("service") or {}
+        if isinstance(stored, Mapping) and "ordinary_mail_waiver" in stored:
+            return bool(stored["ordinary_mail_waiver"])
+        return bool(self.c.rule(SERVICE_RULE).get("ordinary_mail_waiver"))
+
+    def planned_service_method(self) -> str:
+        """The method the suit was opened with: the reissue method once certified mail failed."""
+        if self.reissue():
+            return name_text(self._service_snapshot("reissue_method"), "reissue service method")
+        return name_text(self._service_snapshot("method"), "first service method")
 
     def reissue(self) -> CourtEvent | None:
         """The certified-mail failure that service is re-issued after (unclaimed), if latest."""
@@ -1245,7 +1266,7 @@ RESOLVERS: dict[str, Resolver] = {
     "case.filed_date": lambda c: long_date(c.suit.filed_date()),
     "case.service_date": _service_date,
     "case.service_method": lambda c: c.suit.service_method(),
-    "case.ordinary_mail_waiver": lambda c: bool(c.rule(SERVICE_RULE).get("ordinary_mail_waiver")),
+    "case.ordinary_mail_waiver": lambda c: c.suit.ordinary_mail_waiver(),
     "case.defendant_contact": lambda c: c.suit.lawsuit.defendant_contact,
     "court.name": _pre_suit(
         lambda c: "", lambda c: name_text(c.suit.court().get("name"), "court name")
@@ -1305,10 +1326,7 @@ RESOLVERS: dict[str, Resolver] = {
     "service.document": lambda c: "",  # the template's default: the summons and complaint
     "service.document_filed_date": lambda c: "",  # the template falls back to case.filed_date
     "service.party_name": lambda c: c.consumer_name(),
-    "service.method": lambda c: name_text(
-        c.rule(SERVICE_RULE).get("reissue_method" if c.suit.reissue() else "first_method"),
-        "service method",
-    ),
+    "service.method": lambda c: c.suit.planned_service_method(),
     "service.address_1": _recipient(_address_line1),
     "service.city_state_zip": _recipient(_csz),
     "service.reason": _service_reason,

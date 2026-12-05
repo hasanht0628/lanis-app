@@ -35,14 +35,19 @@ from app.lifecycle.calendar import Calendar, CountingRule, due_date
 from app.lifecycle.definition import WorkflowSpec, validate_definition
 from app.lifecycle.repository import DEFINITIONS_DIR
 from app.rules.repository import RefusedParameters, UnconfirmedRuleError, read_rule_files
+from app.services.deadlines import served_by_mail
 from app.services.litigation import (
     age_in,
     amount_problems,
     court_for,
     decimal_amount,
     freshness_limit,
+    judgment_interest,
     limitations,
+    pre_suit_covers_notice,
     rate_fraction,
+    status_advances,
+    venue_outcome,
     years_later,
 )
 from tests.support.intake_fixtures import RULES_DIR
@@ -121,6 +126,10 @@ def test_amounts_and_rates_are_parsed_strictly() -> None:
     assert rate_fraction("", "rate") is None
     with pytest.raises(Exception, match="must look like 3%"):
         rate_fraction("three", "rate")
+    assert judgment_interest("5%") == Decimal("0.05")
+    assert judgment_interest("3.25 %") == Decimal("0.0325")
+    assert judgment_interest("the statutory rate under R.C. 1343.03(A)") is None
+    assert judgment_interest("") is None
 
 
 # ---------------------------------------------------------------- deadline math (new rules)
@@ -139,6 +148,40 @@ def test_the_service_deadline_is_six_months_from_filing_rolled_to_a_court_day() 
     # Filed 5 June 2026 -> 5 December 2026 is a Saturday -> Monday 7 December.
     filed = datetime(2026, 6, 5, 4, 0, tzinfo=UTC)
     assert due_date(filed, rule_, "America/New_York", OHIO).due_date == date(2026, 12, 7)
+
+
+def test_a_lawsuit_status_only_moves_forward() -> None:
+    assert status_advances("served", "answered")
+    assert status_advances("answered", "default_requested")
+    assert not status_advances("judgment", "served")
+    assert not status_advances("default_requested", "answered")
+    assert not status_advances("judgment", "default_denied")
+    assert status_advances("default_denied", "judgment")
+
+
+def test_readiness_notice_and_venue_fail_closed() -> None:
+    mailed = datetime(2026, 11, 1, tzinfo=UTC)
+    assert pre_suit_covers_notice("completed", mailed, mailed)
+    assert pre_suit_covers_notice("completed", datetime(2026, 11, 20, tzinfo=UTC), mailed)
+    assert not pre_suit_covers_notice("completed", datetime(2026, 10, 1, tzinfo=UTC), mailed)
+    assert not pre_suit_covers_notice("open", mailed, mailed)
+    assert not pre_suit_covers_notice("completed", None, mailed)
+    ok, detail = venue_outcome("court", {}, Decimal("10"))
+    assert not ok and detail == "the court's claim limit is not an amount"
+    ok, detail = venue_outcome(
+        "court", {"claim_limit": "100.00", "county": "Franklin"}, Decimal("10")
+    )
+    assert ok and detail == "court court (Franklin County)"
+    ok, detail = venue_outcome("court", {"claim_limit": "5", "county": "Franklin"}, Decimal("10"))
+    assert not ok and "above" in detail
+
+
+def test_mail_service_is_read_from_the_reported_details() -> None:
+    assert served_by_mail({"by_mail": True})
+    assert served_by_mail({"details": {"by_mail": True}})
+    assert served_by_mail({"details": {"served_by_mail": "yes"}})
+    assert not served_by_mail({"details": {"served_by_mail": "no"}})
+    assert not served_by_mail({})
 
 
 def test_the_firm_timers_and_the_answer_period_start() -> None:
@@ -335,6 +378,26 @@ def test_the_default_documents() -> None:
     assert (
         "military.identifiers_used: identifiers the DMDC search used (G14) is not stored" in found
     )
+
+
+def test_court_documents_use_the_service_frozen_on_the_lawsuit() -> None:
+    frozen = {
+        "claim": {"principal": "8120.55", "interest_rate": "0%", "interest_from": ""},
+        "service": {
+            "method": "personal service",
+            "reissue_method": "sheriff",
+            "ordinary_mail_waiver": False,
+        },
+    }
+    opened = lawsuit(service=(), metadata=frozen)
+    data = build("C01", court_facts("C01", lawsuit=opened))
+    assert data["case"]["service_method"] == "personal service"
+    assert data["case"]["ordinary_mail_waiver"] is False
+    unclaimed = CourtEvent("certified_mail_unclaimed", SERVED, {})
+    reissued = build(
+        "C02", court_facts("C02", lawsuit=lawsuit(service=(unclaimed,), metadata=frozen))
+    )
+    assert reissued["service"]["method"] == "sheriff"
 
 
 def test_service_documents_follow_the_service_results() -> None:

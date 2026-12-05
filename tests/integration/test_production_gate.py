@@ -41,6 +41,19 @@ async def test_unconfirmed_rules_are_refused_only_when_enforced(env: dict[str, A
     assert approval is not None and approval.parameters["approver_roles"] == ["attorney"]
 
 
+async def test_the_approvals_queue_reads_roles_while_the_gate_is_on(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue only lists who may approve. An unconfirmed rule must not 500 that read."""
+    from app.queries.approvals import _approver_roles
+
+    monkeypatch.setattr(repository, "confirmation_enforced", lambda: True)
+    async with env["db"].session() as session:
+        roles = await _approver_roles(session)
+    assert roles["lifecycle.approval.pre_demand"] == ["attorney"]
+    assert roles["documents.approval.classes"] == []
+
+
 async def test_a_case_escalates_naming_the_refused_rule(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

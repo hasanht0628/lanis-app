@@ -866,6 +866,8 @@ events:
     court: true
     needs_verification: true
     dated: true
+    details:
+      served_by_mail: {one_of: ["yes", "no"]} # yes: the reply period adds the mail-service days
   counterclaim_reply_filed:
     title: Reply to the counterclaim filed
     hold: null

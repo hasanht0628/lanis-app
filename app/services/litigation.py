@@ -83,6 +83,18 @@ STATUS_AFTER_EVENT: dict[str, str | None] = {
     "judgment_entered": "judgment",
     "judgment_denied": "default_denied",
 }
+# A later report never moves the suit backwards. answered and a requested default are different
+# branches after service: a default request follows an answer, an answer does not undo one.
+_STATUS_RANK = {
+    "preparing": 0,
+    "submitted": 1,
+    "filed": 2,
+    "served": 3,
+    "answered": 4,
+    "default_requested": 5,
+    "default_denied": 6,
+    "judgment": 7,
+}
 # Which filing moves the lawsuit to which status (by the templates in the envelope).
 STATUS_AFTER_FILING = {"C01": "submitted", "MID01": "submitted", "C04": "default_requested"}
 RATE = re.compile(r"^\d{1,2}(\.\d{1,4})?%$")
@@ -200,10 +212,49 @@ def rate_fraction(text: Any, what: str) -> Decimal | None:
     """'3%' -> 0.03 (judgments.interest_rate is a fraction); '' -> None."""
     if text in (None, ""):
         return None
-    raw = str(text).strip()
+    raw = str(text).strip().replace(" ", "")
     if not RATE.match(raw):
         raise PermanentBusinessError(f"{what} must look like 3% or 3.25%")
     return Decimal(raw[:-1]) / 100
+
+
+def judgment_interest(text: Any) -> Decimal | None:
+    """The entry's rate as a fraction. Words ('the statutory rate') are kept as text, not an error:
+    the event is already recorded, and a raise here would stick the case."""
+    if text in (None, ""):
+        return None
+    raw = str(text).strip().replace(" ", "")
+    if not RATE.match(raw):
+        return None
+    return Decimal(raw[:-1]) / 100
+
+
+def status_advances(current: str | None, new: str) -> bool:
+    """True when `new` is further along than the lawsuit's current status."""
+    rank = _STATUS_RANK.get(new)
+    if rank is None:
+        return False
+    return rank > _STATUS_RANK.get(current or "", -1)
+
+
+def pre_suit_covers_notice(
+    status: str | None, source_at: datetime | None, mailed_at: datetime
+) -> bool:
+    """The completed pre-suit deadline was counted from this mailing, or from something later."""
+    return status == "completed" and source_at is not None and source_at >= mailed_at
+
+
+def venue_outcome(
+    court_key: str, court: Mapping[str, Any], balance: Decimal | None
+) -> tuple[bool, str]:
+    """Whether the claim is within the court's limit. A missing limit is a failed condition."""
+    try:
+        limit = decimal_amount(court.get("claim_limit"), "the court's claim limit")
+    except PermanentBusinessError as exc:
+        return False, str(exc)
+    if balance is None or balance > limit:
+        return False, f"the balance is above {court_key}'s claim limit"
+    return True, f"court {court_key} ({court.get('county')} County)"
 
 
 def amount_problems(claims: Mapping[str, Mapping[str, Any]]) -> list[str]:
@@ -338,6 +389,10 @@ async def suit_readiness(session: AsyncSession, params: StepInput) -> StepResult
             .limit(1)
         )
         mailing_day = datetime.combine(_today(mailed.occurred_at, zone), time.min, ZoneInfo(zone))
+        source_at = None
+        if pre_suit is not None and pre_suit.source_event_id is not None:
+            source = await session.get(CaseEvent, pre_suit.source_event_id)
+            source_at = source.occurred_at if source is not None else None
         # Any report counts, verified or not: an unverified one can only make the case safer (D40).
         returned = await session.scalar(
             select(CaseEvent.id).where(
@@ -346,7 +401,10 @@ async def suit_readiness(session: AsyncSession, params: StepInput) -> StepResult
                 CaseEvent.occurred_at >= mailing_day,
             )
         )
-        if pre_suit is None or pre_suit.status != "completed":
+        covers = pre_suit_covers_notice(
+            pre_suit.status if pre_suit is not None else None, source_at, mailed.occurred_at
+        )
+        if pre_suit is None or not covers:
             detail = "the pre-suit period has not run since the notice"
             conditions.append(Condition("notice", False, detail, rule.ref))
         elif returned is not None:
@@ -416,11 +474,7 @@ async def suit_readiness(session: AsyncSession, params: StepInput) -> StepResult
     directory = await _rule(rules, rule.parameters.get("directory") or COURTS_RULE)
     try:
         court_key, court = court_for(directory.parameters, _address(consumer).get("zip"))
-        limit = decimal_amount(court.get("claim_limit"), "the court's claim limit")
-        if account.current_balance is None or account.current_balance > limit:
-            ok, detail = False, f"the balance is above {court_key}'s claim limit"
-        else:
-            ok, detail = True, f"court {court_key} ({court.get('county')} County)"
+        ok, detail = venue_outcome(court_key, court, account.current_balance)
     except LookupError as exc:
         ok, detail = False, str(exc)
     conditions.append(Condition("venue", ok, detail, f"{rule.ref}, {directory.ref}"))
@@ -598,6 +652,7 @@ async def open_lawsuit(session: AsyncSession, params: StepInput) -> StepResult:
             "claim": {"principal": str(account.current_balance), **choices},
             "service": {
                 "method": service_rule.parameters["first_method"],
+                "reissue_method": service_rule.parameters.get("reissue_method") or "",
                 "ordinary_mail_waiver": bool(service_rule.parameters.get("ordinary_mail_waiver")),
             },
             "venue": {"county": court.get("county"), "rule": directory.ref},
@@ -661,7 +716,8 @@ async def record_filing(
     if outcome == "filed":
         for document in documents:
             status = STATUS_AFTER_FILING.get(document.document_type)
-            if status:
+            if status and status_advances(lawsuit.status, status):
+                lawsuit.status = status
                 await session.execute(
                     update(Lawsuit).where(Lawsuit.id == lawsuit.id).values(status=status)
                 )
@@ -702,15 +758,17 @@ async def record_court_event(
     values: dict[str, Any] = {}
     metadata = dict(lawsuit.metadata_ or {})
     if event.event_type == "complaint_filed":
-        values |= {
-            "court_case_number": details.get("court_case_number"),
-            "filed_at": event.occurred_at,
-        }
-        metadata["judge"] = details.get("judge") or ""
-    if event.event_type == "service_perfected":
+        number = details.get("court_case_number")
+        if number and not lawsuit.court_case_number:
+            values["court_case_number"] = number
+        if lawsuit.filed_at is None:
+            values["filed_at"] = event.occurred_at
+        if details.get("judge") and not metadata.get("judge"):
+            metadata["judge"] = details.get("judge")
+    if event.event_type == "service_perfected" and "served" not in metadata:
         metadata["served"] = {"method": details.get("method"), "on": event.occurred_at.isoformat()}
     status = STATUS_AFTER_EVENT.get(event.event_type)
-    if status:
+    if status and status_advances(lawsuit.status, status):
         values["status"] = status
     await session.execute(
         update(Lawsuit).where(Lawsuit.id == lawsuit.id).values(**values, metadata_=metadata)
@@ -812,7 +870,7 @@ async def record_judgment(session: AsyncSession, params: StepInput) -> StepResul
         judgment_date=_today(entered.occurred_at, zone),
         amount=amount,
         remaining_balance=amount,
-        interest_rate=rate_fraction(details.get("interest_rate"), "judgment interest rate"),
+        interest_rate=judgment_interest(details.get("interest_rate")),
         status="active",
         evidence_document_id=entry,
         metadata_={

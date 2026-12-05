@@ -28,6 +28,7 @@ class BackgroundClock(BaseModel):
     deadline_id: UUID
     due_at: datetime
     rule_ref: str
+    opening: bool = False  # placeholder while open_background is in flight; not a real clock
 
 
 class LifecycleInput(BaseModel):

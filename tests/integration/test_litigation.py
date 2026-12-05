@@ -237,7 +237,11 @@ async def test_no_answer_default_judgment_then_judgment_entered(env: dict[str, A
     assert meta["claim"] == {
         "principal": "8120.55", "interest_rate": "0%", "interest_from": "", "venue_basis": "",
     }  # fmt: skip
-    assert meta["service"] == {"method": "certified mail", "ordinary_mail_waiver": True}
+    assert meta["service"] == {
+        "method": "certified mail",
+        "reissue_method": "ordinary U.S. mail",
+        "ordinary_mail_waiver": True,
+    }
 
     # C01: only the attorney named in it may sign it (D18: signer = approver).
     other = uuid4()
