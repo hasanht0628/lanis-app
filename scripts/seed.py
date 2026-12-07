@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from app.agents.definitions import read_agent_file, sync_agent_definitions
@@ -42,7 +42,18 @@ CLIENTS = [
         name="Northwind Lending (Synthetic)",
         client_type="original_creditor",
         external_client_code="SYN-NWL",
-        config={"synthetic": True},
+        config={
+            "synthetic": True,
+            # The plaintiff's address and records custodian on court documents (G11, G15).
+            "address": "PO Box 5000, Columbus, OH 43215",
+            "affiant": {
+                "name": "Pat Records",
+                "employer": "Northwind Lending (Synthetic)",
+                "title": "Records Custodian",
+                "state": "Ohio",
+                "county": "Franklin",
+            },
+        },
         intake_config={
             "format": "csv",
             "mapping_version": "synthetic-csv-v1",
@@ -61,7 +72,17 @@ CLIENTS = [
         name="Bluebird Receivables (Synthetic)",
         client_type="debt_buyer",
         external_client_code="SYN-BBR",
-        config={"synthetic": True},
+        config={
+            "synthetic": True,
+            "address": "PO Box 6000, Dayton, OH 45402",
+            "affiant": {
+                "name": "Lee Ledger",
+                "employer": "Bluebird Receivables (Synthetic)",
+                "title": "Authorized Representative",
+                "state": "Ohio",
+                "county": "Montgomery",
+            },
+        },
         intake_config={
             "format": "ygc_fixed_width",
             "mapping_version": "synthetic-ygc-v1",
@@ -172,9 +193,15 @@ ORIGINAL_CREDITOR = {
 }
 
 
+def charge_off(n: int) -> date:
+    return date(2025, (n % 12) + 1, 15)
+
+
 def account_extra(key: str, client_key: str, n: int, balance: Decimal) -> dict[str, object]:
     paid = PAYMENTS_SINCE_CHARGE_OFF.get(key, Decimal("0.00"))
     extra: dict[str, object] = {
+        # The complaint states it; the limitations check counts from it (G6, synthetic).
+        "last_payment_date": (charge_off(n) - timedelta(days=90)).isoformat(),
         "itemization": {
             "amount": str(balance + paid),
             "interest": "0.00",
@@ -182,10 +209,14 @@ def account_extra(key: str, client_key: str, n: int, balance: Decimal) -> dict[s
             "payments": str(paid),
             "as_of": "2026-11-01",
             "source": "synthetic seed",
-        }
+        },
     }
     if client_key == "bluebird":
         extra["original_creditor"] = {**ORIGINAL_CREDITOR, "account_last_digits": f"{4400 + n}"}
+        # Debt buyer: the sale to the client (G1, synthetic), after the charge-off.
+        extra["chain_of_title"] = [
+            {"name": "Bluebird Receivables (Synthetic)", "date": "2025-10-01"}
+        ]
     return extra
 
 
@@ -238,7 +269,7 @@ def build_rows() -> list[list[object]]:
                 external_account_id=f"SYN-{client_key.upper()}-{n:04d}",
                 product_code=product,
                 creditor_name=next(c.name for c in CLIENTS if c.id == client_id),
-                charge_off_date=date(2025, (n % 12) + 1, 15),
+                charge_off_date=charge_off(n),
                 opening_balance=Decimal(balance),
                 current_balance=Decimal(balance),
                 data_quality_status="pending",

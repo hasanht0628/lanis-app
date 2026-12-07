@@ -46,6 +46,27 @@ CHECKS: dict[str, Block] = {
         "Is another verified dispute or original-creditor request still unanswered?",
         ("more", "none"),
     ),
+    # Litigation part 1 (docs/litigation.md). Every condition is a firm rule (litigation.*).
+    "suit_readiness": Block(
+        "C01's conditions, each a firm rule: notice mailed + pre-suit period run + not returned, "
+        "no hold on file_lawsuit, within limitations, SCRA fresh by the client's rule, account "
+        "documents on file, a court whose venue covers the consumer. not_ready names each failure.",
+        ("ready", "not_ready"),
+    ),
+    "complaint_template": Block(
+        "Which complaint the client uses: MID01 for Midland, else C01.",
+        ("chosen",),
+    ),
+    "default_notice": Block(
+        "Rule litigation.default.notice_if_appeared: a verified defendant_contact since the suit "
+        "began means the defendant may have appeared (notice before a default) - a person decides.",
+        ("none", "contact"),
+    ),
+    "default_judgment_amounts": Block(
+        "Do the default-judgment documents (params.document_steps) state the same principal, "
+        "interest rate and interest start date?",
+        ("match", "mismatch"),
+    ),
 }
 
 # Integrations: (provider, operation). Local/test environments use fake adapters
@@ -70,10 +91,12 @@ INTEGRATIONS: dict[tuple[str, str], Block] = {
         "Deliver a generated document by the channel the firm rules choose (mail now).",
         ("delivered", "letter_date_passed"),
     ),
-    # Stub until a real e-filing vendor exists (the fake files instantly).
-    ("court_efile", "file_document"): Block(
-        "File a generated court document (e-filing).",
-        ("filed",),
+    # One e-filing envelope with one or more approved documents (params.document_steps); the
+    # release check runs on each. The court's answer comes later as dated court events.
+    ("court_efile", "file_documents"): Block(
+        "E-file approved court documents together (one envelope): accepted for the clerk's "
+        "review, or rejected by the clerk.",
+        ("filed", "rejected"),
     ),
 }
 
@@ -81,8 +104,10 @@ INTEGRATIONS: dict[tuple[str, str], Block] = {
 # step in `params.document_step`; the definition must approve it first (document_approval), and
 # the code re-checks the approval before the vendor call (decision D28).
 DOCUMENT_RELEASE_OPERATIONS: frozenset[str] = frozenset(
-    {"mail_letter", "deliver_document", "file_document"}
+    {"mail_letter", "deliver_document", "file_documents"}
 )
+# Release operations that send several documents at once name them in `params.document_steps`.
+MULTI_DOCUMENT_OPERATIONS: frozenset[str] = frozenset({"file_documents"})
 
 # A document_approval step: the document's approval class decides who approves (firm rules).
 DOCUMENT_APPROVAL_OUTCOMES: tuple[str, ...] = (
@@ -117,12 +142,26 @@ ACTIONS: dict[str, Block] = {
         "(rule disputes.release_on_mailing).",
         ("released",),
     ),
+    "open_lawsuit": Block(
+        "Create the case's lawsuits row (status preparing) from the attorney's suit-readiness "
+        "decision: court, claim (rule litigation.claim + the attorney's choices), service method, "
+        "assigned attorney.",
+        ("opened",),
+    ),
+    "record_judgment": Block(
+        "Record the judgments row from the verified judgment_entered event.",
+        ("recorded",),
+    ),
 }
 
 # Structured choices an approval step may carry (D45), checked when the decision is recorded.
 CHOICE_SPECS: dict[str, str] = {
     "dispute_response": "response (one of the allowed letters), enclosures (this case's "
     "account documents), answer (optional text)",
+    "suit_readiness": "interest_rate (default 0%), interest_from (YYYY-MM-DD, with a rate), "
+    "venue_basis (optional text), statement_source (Midland: statement | plaintiff_records)",
+    "contested_case": "path: judgment_on_pleadings | discovery | settle | dismiss | other; "
+    "note (optional text)",
 }
 
 # Document templates a lifecycle may generate: keys of the firm's template package
@@ -134,6 +173,13 @@ TEMPLATES: dict[str, str] = {
     "L03": "Original creditor information",
     "L04": "Dispute response - cease communication account",
     "L18": "Repeat dispute - already answered",
+    "C01": "Complaint on account",
+    "MID01": "Complaint (Midland Funding)",
+    "C02": "Instructions for service",
+    "C03": "Motion to deem service complete",
+    "C04": "Motion for default judgment",
+    "C05": "SCRA affidavit",
+    "C06": "Default judgment entry",
 }
 
 STEP_KINDS: tuple[str, ...] = (

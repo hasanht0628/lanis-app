@@ -59,8 +59,8 @@ def test_an_await_naming_an_unknown_event_is_rejected() -> None:
 
 def test_an_await_naming_an_unknown_rule_is_rejected() -> None:
     data = playbook()
-    await_step(data)["deadline_rule"] = "litigation.answer_period"
-    assert any("rule 'litigation.answer_period' is not in force" in p for p in problems(data))
+    await_step(data)["deadline_rule"] = "litigation.no_such_period"
+    assert any("rule 'litigation.no_such_period' is not in force" in p for p in problems(data))
     assert problems(playbook(), rule_keys=RULE_KEYS - {DEADLINE_RULE}) != []
 
 

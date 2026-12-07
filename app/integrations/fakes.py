@@ -30,12 +30,16 @@ class FakeAdapter:
         wanted = request.get("fake_outcome") or self.default_outcome
         outcome = wanted if wanted in allowed else self.default_outcome
         job = hashlib.sha256(f"{self.provider}:{idempotency_key}".encode()).hexdigest()[:16]
+        response: dict[str, Any] = {"fake": True, "operation": operation, "outcome": outcome}
+        if operation == "scra_check":  # which identifiers the search used (labels, never values)
+            response["identifiers_used"] = SCRA_IDENTIFIERS
         return VendorResult(
-            outcome=outcome,
-            external_id=f"FAKE-{self.provider.upper()}-{job}",
-            response={"fake": True, "operation": operation, "outcome": outcome},
+            outcome=outcome, external_id=f"FAKE-{self.provider.upper()}-{job}", response=response
         )
 
+
+# What a DMDC search is run with (the SCRA affidavit states it, C05): labels only.
+SCRA_IDENTIFIERS = "name, date of birth and Social Security number"
 
 FAKE_ADAPTERS: dict[str, FakeAdapter] = {
     "lexisnexis": FakeAdapter("lexisnexis", "scrub", "LexisNexis (fake)", "clear"),

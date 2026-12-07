@@ -1,4 +1,7 @@
 {
+  "needs_attorney_confirmation": true,
+  "for_yale": ["O21", "O25", "O32"],
+  "confirmation_source": "Ohio constants from the old firm's 2023 policies and general knowledge (answer days, service rules, limitations periods, judgment interest); verify each against current law (the file's own note)",
   "_comment": "Ohio constants used by templates and by your workflow engine. Verify each value against current law before go-live; dates are when the value was last checked.",
   "state": "Ohio",
   "federal_minimum_wage": "$7.25",

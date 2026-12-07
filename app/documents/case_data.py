@@ -16,8 +16,10 @@ A section with no builder yet fails with "section <name> not supported yet".
 
 Legal values come only from firm rules (`policy_rules`, rules in force at `as_of`):
 `documents.jurisdiction_timezone`, `lifecycle.validation.itemization`,
-`lifecycle.validation.period_end`. See docs/case_data_field_map.md and
-docs/case_data_decisions.md for where each field comes from and why.
+`lifecycle.validation.period_end`, and for court documents `courts.directory`,
+`litigation.service.method`, `litigation.certificate_of_service`, `litigation.judgment_interest`
+(docs/litigation.md d). See docs/case_data_field_map.md and docs/case_data_decisions.md for where
+each field comes from and why.
 
 Same facts + same `as_of` -> same data, every time: nothing here reads the clock.
 """
@@ -34,7 +36,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.errors import ConfigurationError, NotFoundError, PermanentBusinessError
 from app.db.models import (
@@ -49,22 +51,53 @@ from app.db.models import (
     Client,
     ComplianceCheck,
     Consumer,
+    CourtActivity,
+    Document,
     IntakeRecord,
     Lawsuit,
+    PaymentRecord,
+    User,
 )
 from app.db.session import Database
 from app.documents.fields import template_fields
 from app.documents.render import TemplateSet
 from app.documents.repository import client_document_settings, current_template_set
 from app.lifecycle.calendar import Calendar, CountingError, CountingRule, due_date
-from app.rules.repository import load_rule_set
+from app.rules.repository import RefusedParameters, load_rule_set
 
 TIMEZONE_RULE = "documents.jurisdiction_timezone"
 ITEMIZATION_RULE = "lifecycle.validation.itemization"
 PERIOD_END_RULE = "lifecycle.validation.period_end"
 SIGNER_RULE = "documents.letter.signer"  # P7 (D50)
 MINI_MIRANDA_RULE = "documents.letter.mini_miranda"  # P8 (D50)
-RULE_KEYS = (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE, SIGNER_RULE, MINI_MIRANDA_RULE)
+COURTS_RULE = "courts.directory"  # D57 (placeholder: synthetic courts)
+SERVICE_RULE = "litigation.service.method"  # P14
+CERTIFICATE_RULE = "litigation.certificate_of_service"  # P18
+JUDGMENT_INTEREST_RULE = "litigation.judgment_interest"  # P16
+SCRA_REVIEW_RULE = "litigation.approval.scra_review"  # D22 / D56: C05's signer
+RULE_KEYS = (
+    TIMEZONE_RULE,
+    ITEMIZATION_RULE,
+    PERIOD_END_RULE,
+    SIGNER_RULE,
+    MINI_MIRANDA_RULE,
+    COURTS_RULE,
+    SERVICE_RULE,
+    CERTIFICATE_RULE,
+    JUDGMENT_INTEREST_RULE,
+)
+SERVICE_EVENTS = (
+    "service_perfected",
+    "certified_mail_unclaimed",
+    "service_refused",
+    "service_failed",
+)
+SERVICE_METHOD_LABELS = {
+    "certified_mail": "certified mail",
+    "ordinary_mail": "ordinary U.S. mail",
+    "personal": "personal service",
+    "residence": "residence service",
+}
 ANSWERED_WITH_FULL_VERIFICATION = ("L02", "L04")
 PRE_DEMAND_APPROVAL_RULE = "lifecycle.approval.pre_demand"
 REPRESENTED_HOLD = "represented_by_attorney"
@@ -199,7 +232,7 @@ class CaseFacts:
     transactions: tuple[Transaction, ...]
     represented_by_attorney: bool
     pre_demand_approval_id: UUID | None
-    has_lawsuit: bool
+    lawsuit: LawsuitFacts | None
     scra_result: str | None
     scra_completed_at: datetime | None
     rules: Mapping[str, RuleFacts]
@@ -207,6 +240,50 @@ class CaseFacts:
     firm_name: str | None = None  # the firm settings' name (letters the firm signs, P7)
     dispute: DisputeFacts | None = None  # the dispute a response letter answers
     choices: Mapping[str, Any] = field(default_factory=dict)  # the attorney's choices (D45)
+    client_config: Mapping[str, Any] = field(default_factory=dict)  # address, affiant (G11, G15)
+    firm_settings: Mapping[str, Any] = field(default_factory=dict)  # attorneys, staff (D13)
+    exhibits: tuple[Exhibit, ...] = ()  # the case's account documents, in attach order (D47)
+    scra_identifiers: str | None = None  # what the latest DMDC search used (labels, G14)
+    scra_reviewer: Person | None = None  # who approved scra_reviewed in this plan (D56)
+
+
+@dataclass(frozen=True)
+class Person:
+    user_id: UUID
+    name: str | None
+    email: str
+
+
+@dataclass(frozen=True)
+class Exhibit:
+    title: str
+    kind: str  # agreement / statement / bill_of_sale ...
+
+
+@dataclass(frozen=True)
+class CourtEvent:
+    kind: str  # the court event (service_perfected, certified_mail_unclaimed ...)
+    occurred_at: datetime
+    details: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class LawsuitFacts:
+    """The case's lawsuit (lawsuits row) and the court facts on it (docs/litigation.md f)."""
+
+    court_identifier: str | None
+    court_case_number: str | None
+    filed_at: datetime | None
+    plaintiff: str | None
+    metadata: Mapping[str, Any]
+    attorney: Person | None
+    service: tuple[CourtEvent, ...] = ()  # verified service results, oldest first
+    defendant_contact: bool = False  # a verified defendant_contact event since the suit began
+    post_filing_payments: Decimal = Decimal("0.00")  # settled payment_records after filing (Q10)
+
+    def latest(self, *kinds: str) -> CourtEvent | None:
+        found = [e for e in self.service if e.kind in kinds]
+        return found[-1] if found else None
 
 
 @dataclass(frozen=True)
@@ -224,6 +301,7 @@ class BuiltCaseData:
     approval_id: UUID | None  # the approved attorney pre-demand review, if any
     letter_date: date | None  # the date printed on a letter (local), if the template has one
     validation_end_date: date | None = None  # L01: the end date printed, stored on its build
+    signer_user_id: UUID | None = None  # the attorney a court document names (they approve it)
 
 
 async def build_case_data(
@@ -251,10 +329,17 @@ async def build_case_data(
             subject_event_id=subject_event_id, choices=choices,
         )  # fmt: skip
     extras: dict[str, Any] = {}
-    data, rules_used, letter = build_from_facts(facts, template_fields(parts.template), extras)
+    fields = template_fields(parts.template)
+    data, rules_used, letter = build_from_facts(facts, fields, extras)
+    signs = (
+        facts.lawsuit is not None
+        and facts.lawsuit.attorney is not None
+        and any(f.startswith("attorney.") for f in fields)
+    )
     return BuiltCaseData(
         data, parts, rules_used, facts.pre_demand_approval_id, letter,
         validation_end_date=extras.get("validation_end_date"),
+        signer_user_id=facts.lawsuit.attorney.user_id if signs else None,  # type: ignore[union-attr]
     )  # fmt: skip
 
 
@@ -323,7 +408,7 @@ async def load_case_facts(
             .order_by(Approval.decided_at.desc())
             .limit(1)
         )
-    has_lawsuit = await session.scalar(select(Lawsuit.id).where(Lawsuit.case_id == case.id))
+    lawsuit = await _lawsuit_facts(session, case.id)
     scra = await session.scalar(
         select(ComplianceCheck)
         .where(
@@ -341,6 +426,8 @@ async def load_case_facts(
         if (rule := rule_set.get(key)) is not None
     }
     for found in list(rules.values()):  # the holiday calendars those rules count with
+        if isinstance(found.parameters, RefusedParameters):
+            continue  # refused (D52): a field that reads it fails then, not every document now
         calendar_key = found.parameters.get("calendar")
         if calendar_key and (calendar_rule := rule_set.get(calendar_key)) is not None:
             rules[calendar_key] = RuleFacts(calendar_rule.ref, calendar_rule.parameters)
@@ -363,7 +450,7 @@ async def load_case_facts(
         transactions=transactions,
         represented_by_attorney=represented is not None,
         pre_demand_approval_id=approval_id,
-        has_lawsuit=has_lawsuit is not None,
+        lawsuit=lawsuit,
         scra_result=scra.result if scra else None,
         scra_completed_at=scra.completed_at if scra else None,
         rules=rules,
@@ -371,6 +458,95 @@ async def load_case_facts(
         firm_name=parts.firm.settings().get("name"),
         dispute=await _dispute_facts(session, case.id, subject_event_id),
         choices=dict(choices or {}),
+        client_config=dict(client.config or {}),
+        firm_settings=parts.firm.settings(),
+        exhibits=tuple(
+            Exhibit(d.title, (d.source_type or "").removeprefix("upload:"))
+            for d in await session.scalars(
+                select(Document)
+                .where(
+                    Document.case_id == case.id,
+                    Document.document_type == "account_media",
+                    Document.status == "final",
+                )
+                .order_by(Document.created_at, Document.id)
+            )
+        ),
+        scra_identifiers=((scra.metadata_ or {}).get("identifiers_used") if scra else None),
+        scra_reviewer=await _approver(session, plan_id, SCRA_REVIEW_RULE),
+    )
+
+
+async def _person(session: Any, user_id: UUID | None) -> Person | None:
+    user = await session.get(User, user_id) if user_id else None
+    return Person(user.id, user.display_name, user.email) if user else None
+
+
+async def _approver(session: Any, plan_id: UUID | None, approval_rule: str) -> Person | None:
+    """Who approved the latest `approval_rule` approval in this plan."""
+    if plan_id is None:
+        return None
+    reviewer = await session.scalar(
+        select(Approval.reviewer_user_id)
+        .join(AgentTask, AgentTask.id == Approval.target_id)
+        .where(
+            AgentTask.plan_id == plan_id,
+            Approval.status == "approved",
+            AgentTask.result_refs["approval_rule"].astext == approval_rule,
+        )
+        .order_by(Approval.decided_at.desc())
+        .limit(1)
+    )
+    return await _person(session, reviewer)
+
+
+async def _lawsuit_facts(session: Any, case_id: UUID) -> LawsuitFacts | None:
+    lawsuit = await session.scalar(
+        select(Lawsuit)
+        .where(Lawsuit.case_id == case_id)
+        .order_by(Lawsuit.created_at.desc())
+        .limit(1)
+    )
+    if lawsuit is None:
+        return None
+    service = tuple(
+        CourtEvent(a.activity_type, a.event_at, (a.metadata_ or {}).get("details") or {})
+        for a in await session.scalars(
+            select(CourtActivity)
+            .where(
+                CourtActivity.lawsuit_id == lawsuit.id,
+                CourtActivity.activity_type.in_(SERVICE_EVENTS),
+                CourtActivity.verification_status == "verified",
+            )
+            .order_by(CourtActivity.event_at, CourtActivity.created_at)
+        )
+    )
+    contact = await session.scalar(  # verified or not: serving notice is the safer side (D40)
+        select(CaseEvent.id).where(
+            CaseEvent.case_id == case_id,
+            CaseEvent.event_type == "defendant_contact",
+            CaseEvent.occurred_at >= lawsuit.created_at,
+        )
+    )
+    paid = Decimal("0.00")
+    if lawsuit.filed_at is not None:
+        paid = await session.scalar(
+            select(func.coalesce(func.sum(PaymentRecord.amount), 0)).where(
+                PaymentRecord.case_id == case_id,
+                PaymentRecord.status == "settled",
+                PaymentRecord.settled_at > lawsuit.filed_at,
+            )
+        )
+    return LawsuitFacts(
+        court_identifier=lawsuit.court_identifier,
+        court_case_number=lawsuit.court_case_number,
+        filed_at=lawsuit.filed_at,
+        plaintiff=lawsuit.plaintiff_snapshot,
+        metadata=dict(lawsuit.metadata_ or {}),
+        attorney=await _person(session, lawsuit.assigned_attorney_id),
+        service=service,
+        defendant_contact=contact is not None,
+        post_filing_payments=Decimal(paid),
     )
 
 
@@ -454,6 +630,10 @@ class _Itemization:
 class _Context:
     facts: CaseFacts
     rules_used: set[str] = field(default_factory=set)
+
+    @cached_property
+    def suit(self) -> _Court:
+        return _Court(self)
 
     # ---- rules
     def rule(self, key: str) -> Mapping[str, Any]:
@@ -697,6 +877,119 @@ def _add_business_days(start: date, days: int, holidays: set[date]) -> date:
     return current
 
 
+class _Court:
+    """Court-document helpers (docs/litigation.md d), on the case's lawsuit."""
+
+    def __init__(self, c: _Context) -> None:
+        self.c = c
+
+    @property
+    def lawsuit(self) -> LawsuitFacts:
+        if self.c.facts.lawsuit is None:
+            raise Missing("the case has no lawsuit yet")
+        return self.c.facts.lawsuit
+
+    def court(self) -> Mapping[str, Any]:
+        key = self.lawsuit.court_identifier or ""
+        found = (self.c.rule(COURTS_RULE).get("courts") or {}).get(key)
+        if not isinstance(found, Mapping):
+            raise Missing(f"the lawsuit's court is not in {COURTS_RULE}")
+        return found
+
+    def claim(self, name: str) -> Any:
+        return (self.lawsuit.metadata.get("claim") or {}).get(name)
+
+    def attorney(self) -> Person:
+        if self.lawsuit.attorney is None:
+            raise Missing("the lawsuit has no assigned attorney")
+        return self.lawsuit.attorney
+
+    def attorney_setting(self, name: str) -> str:
+        email = self.attorney().email
+        entry = (self.c.facts.firm_settings.get("attorneys") or {}).get(email)
+        value = entry.get(name) if isinstance(entry, Mapping) else None
+        if not value:
+            raise Missing(f"firm settings have no attorneys.<the attorney>.{name} (D13)")
+        return str(value)
+
+    def filed_date(self) -> date:
+        """The clerk's filing date; before it, the documents filed with the complaint carry the
+        filing day (D58: one envelope)."""
+        filed = self.lawsuit.filed_at
+        return local_date(filed, self.c.timezone) if filed else self.c.letter_date
+
+    def _service_snapshot(self, name: str) -> Any:
+        """The method frozen when the suit opened. Missing keys fall back to the live rule,
+        which is also what a document sees before any suit exists."""
+        stored = self.lawsuit.metadata.get("service") or {}
+        if isinstance(stored, Mapping) and stored.get(name) not in (None, ""):
+            return stored[name]
+        rule_name = "first_method" if name == "method" else name
+        return self.c.rule(SERVICE_RULE).get(rule_name)
+
+    def service_method(self) -> str:
+        perfected = self.lawsuit.latest("service_perfected")
+        if perfected is not None:
+            label = SERVICE_METHOD_LABELS.get(str(perfected.details.get("method")))
+            if not label:
+                raise Missing("the service_perfected report has no known method")
+            return label
+        return name_text(self._service_snapshot("method"), "first service method")
+
+    def ordinary_mail_waiver(self) -> bool:
+        stored = self.lawsuit.metadata.get("service") or {}
+        if isinstance(stored, Mapping) and "ordinary_mail_waiver" in stored:
+            return bool(stored["ordinary_mail_waiver"])
+        return bool(self.c.rule(SERVICE_RULE).get("ordinary_mail_waiver"))
+
+    def planned_service_method(self) -> str:
+        """The method the suit was opened with: the reissue method once certified mail failed."""
+        if self.reissue():
+            return name_text(self._service_snapshot("reissue_method"), "reissue service method")
+        return name_text(self._service_snapshot("method"), "first service method")
+
+    def reissue(self) -> CourtEvent | None:
+        """The certified-mail failure that service is re-issued after (unclaimed), if latest."""
+        latest = self.lawsuit.latest(*SERVICE_EVENTS)
+        return latest if latest is not None and latest.kind == "certified_mail_unclaimed" else None
+
+    def transfers(self) -> list[tuple[date, str]]:
+        if self.c.ownership == "original":
+            return []
+        found: list[tuple[date, str]] = []
+        for transfer in self.c.facts.account_extra.get("chain_of_title") or []:
+            when = _iso_date(transfer.get("date"))
+            if when is None:
+                raise Missing("a chain-of-title entry has no valid date")
+            found.append((when, name_text(transfer.get("name"), "chain-of-title name")))
+        if not found:
+            raise Missing("the chain of title is not stored (accounts.extra_data.chain_of_title)")
+        return sorted(found, key=lambda t: t[0])
+
+    def exhibits(self) -> list[dict[str, str]]:
+        if not self.c.facts.exhibits:
+            raise Missing("no account documents are attached to the case (D47)")
+        return [
+            {"label": _exhibit_label(i), "description": name_text(e.title, "exhibit title")}
+            for i, e in enumerate(self.c.facts.exhibits)
+        ]
+
+    def affiant(self, name: str) -> str:
+        found = self.c.facts.client_config.get("affiant")
+        value = found.get(name) if isinstance(found, Mapping) else None
+        if not value:
+            raise Missing(
+                f"the client's affiant {name} is not stored (clients.config.affiant, G15)"
+            )
+        return name_text(str(value), f"affiant {name}")
+
+
+def _exhibit_label(index: int) -> str:
+    if index >= 26:
+        raise Missing("more than 26 exhibits")
+    return chr(ord("A") + index)
+
+
 def _iso_date(value: Any) -> date | None:
     try:
         return date.fromisoformat(str(value))
@@ -728,15 +1021,95 @@ def _recipient(fn: Resolver) -> Resolver:
     return resolve
 
 
-def _pre_suit(value: Resolver) -> Resolver:
-    """Lawsuit fields: '' when the case has no lawsuit; otherwise not built yet."""
+def _pre_suit(before: Resolver, after: Resolver) -> Resolver:
+    """Fields a letter may show before suit (`before`) and a court document after (`after`)."""
 
     def resolve(c: _Context) -> Any:
-        if c.facts.has_lawsuit:
-            raise NotSupported("lawsuit data is not built yet")
-        return value(c)
+        return after(c) if c.facts.lawsuit is not None else before(c)
 
     return resolve
+
+
+def _service_date(c: _Context) -> str:
+    perfected = c.suit.lawsuit.latest("service_perfected")
+    if perfected is None:
+        raise Missing("service is not perfected")
+    return long_date(local_date(perfected.occurred_at, c.timezone))
+
+
+def _chain(c: _Context) -> list[dict[str, str]]:
+    return [{"name": n, "date": long_date(d)} for d, n in c.suit.transfers()]
+
+
+def _seller(c: _Context) -> str:
+    """Debt buyers: who sold the account to the plaintiff (the owner before the last transfer)."""
+    transfers = c.suit.transfers()
+    if not transfers:
+        return ""
+    if len(transfers) == 1:
+        return c.creditor_original()
+    return transfers[-2][1]
+
+
+def _purchase_date(c: _Context) -> str:
+    transfers = c.suit.transfers()
+    return long_date(transfers[-1][0]) if transfers else ""
+
+
+def _bill_of_sale_exhibit(c: _Context) -> str:
+    if c.ownership == "original":
+        return ""
+    for i, exhibit in enumerate(c.facts.exhibits):
+        if exhibit.kind == "bill_of_sale":
+            return _exhibit_label(i)
+    raise Missing("no bill of sale is attached (debt buyer, D47)")
+
+
+def _post_statement_payments(c: _Context) -> bool:
+    through = _iso_date((c.facts.account_extra.get("itemization") or {}).get("as_of"))
+    if through is None:
+        raise Missing("the statement (itemization) date is not stored")
+    return any(
+        t.kind in ("payment", "credit") and t.effective_date > through for t in c.facts.transactions
+    )
+
+
+def _service_reason(c: _Context) -> str:
+    failed = c.suit.reissue()
+    if failed is None:
+        return ""
+    on = long_date(local_date(failed.occurred_at, c.timezone))
+    return f"Certified mail service was returned unclaimed on {on}."
+
+
+def _ordinary_mail_date(c: _Context) -> str:
+    refused = c.suit.lawsuit.latest("service_refused")
+    when = _iso_date(refused.details.get("ordinary_mail_on")) if refused else None
+    if when is None:
+        raise Missing("no service_refused report gives ordinary_mail_on (the clerk's mailing)")
+    return long_date(when)
+
+
+def _certified_result(c: _Context) -> str:
+    failed = c.suit.lawsuit.latest("service_refused", "certified_mail_unclaimed")
+    if failed is None:
+        raise Missing("no certified-mail service came back refused or unclaimed")
+    return "refused" if failed.kind == "service_refused" else "unclaimed"
+
+
+def _scra_affiant(c: _Context) -> Person:
+    if c.facts.scra_reviewer is None:
+        raise Missing(f"no approved {SCRA_REVIEW_RULE} in this plan (the DMDC reviewer, D22)")
+    return c.facts.scra_reviewer
+
+
+def _scra_affiant_title(c: _Context) -> str:
+    email = _scra_affiant(c).email
+    entry = (c.facts.firm_settings.get("staff") or {}).get(email)
+    title = entry.get("title") if isinstance(entry, Mapping) else None
+    if not title:
+        raise Missing("firm settings have no staff.<the reviewer>.title (G13)")
+    return str(title)
 
 
 def _defendants(c: _Context) -> list[dict[str, str]]:
@@ -887,17 +1260,93 @@ RESOLVERS: dict[str, Resolver] = {
     "itemization.payments": lambda c: money(c.itemization.payments, "payments"),
     "balance.current": lambda c: money(c.facts.current_balance, "current balance"),
     "validation.end_date": lambda c: long_date(c.validation_end),
-    # before suit only (lawsuit data is not built yet)
-    "case.number": _pre_suit(lambda c: ""),
-    "court.name": _pre_suit(lambda c: ""),
-    "plaintiff.name": _pre_suit(lambda c: c.creditor_current()),
-    "defendant.name": _pre_suit(lambda c: c.consumer_name()),
+    # the lawsuit (docs/litigation.md d); before suit a letter sees '' / the creditor
+    "case.number": _pre_suit(lambda c: "", lambda c: c.suit.lawsuit.court_case_number or ""),
+    "case.judge": lambda c: str(c.suit.lawsuit.metadata.get("judge") or ""),
+    "case.filed_date": lambda c: long_date(c.suit.filed_date()),
+    "case.service_date": _service_date,
+    "case.service_method": lambda c: c.suit.service_method(),
+    "case.ordinary_mail_waiver": lambda c: c.suit.ordinary_mail_waiver(),
+    "case.defendant_contact": lambda c: c.suit.lawsuit.defendant_contact,
+    "court.name": _pre_suit(
+        lambda c: "", lambda c: name_text(c.suit.court().get("name"), "court name")
+    ),
+    "court.county": lambda c: name_text(c.suit.court().get("county"), "court county"),
+    "court.division": lambda c: name_text(c.suit.court().get("division"), "court division"),
+    "court.address": lambda c: name_text(c.suit.court().get("address"), "court address"),
+    "plaintiff.name": _pre_suit(
+        lambda c: c.creditor_current(),
+        lambda c: name_text(c.suit.lawsuit.plaintiff, "plaintiff name"),
+    ),
+    "plaintiff.address": lambda c: name_text(
+        c.facts.client_config.get("address"), "the client's address (clients.config.address, G11)"
+    ),
+    "defendant.name": lambda c: c.consumer_name(),
     "defendants": _defendants,
     "party_represented": lambda c: "Plaintiff",
+    "attorney.name": lambda c: name_text(c.suit.attorney().name, "attorney name"),
+    "attorney.email": lambda c: c.suit.attorney().email,
+    "attorney.bar_no": lambda c: c.suit.attorney_setting("bar_no"),
+    "attorney.phone": lambda c: c.suit.attorney_setting("phone"),
+    # the claim (rule litigation.claim, frozen on the lawsuit; the attorney's choices)
+    "claim.principal": lambda c: money(c.suit.claim("principal"), "claim principal"),
+    "claim.interest_rate": lambda c: str(c.suit.claim("interest_rate") or "0%"),
+    "claim.interest_from": lambda c: (
+        long_date(_iso_date(c.suit.claim("interest_from"))) if c.suit.claim("interest_from") else ""
+    ),
+    "claim.judgment_interest_rate": lambda c: name_text(
+        c.rule(JUDGMENT_INTEREST_RULE).get("wording"), "judgment interest wording"
+    ),
+    "claim.charge_off_date": lambda c: long_date(c.facts.charge_off_date, "charge-off date"),
+    "claim.last_payment_date": lambda c: long_date(
+        _iso_date(c.facts.account_extra.get("last_payment_date")),
+        "last payment date (accounts.extra_data.last_payment_date)",
+    ),
+    "claim.venue_basis": lambda c: " ".join(str(c.suit.claim("venue_basis") or "").split()),
+    "claim.exhibits": lambda c: c.suit.exhibits(),
+    "claim.bill_of_sale_exhibit": _bill_of_sale_exhibit,
+    "claim.chain_of_title": _chain,
+    "claim.seller": _seller,
+    "claim.purchase_date": _purchase_date,
+    "claim.post_filing_payments": lambda c: money(
+        c.suit.lawsuit.post_filing_payments, "post-filing payments"
+    ),
+    "claim.statement_source": lambda c: name_text(
+        c.suit.claim("statement_source"), "statement source (the attorney's choice)"
+    ),
+    "claim.post_statement_payments": _post_statement_payments,
+    # the client's records custodian (C04, C05)
+    "affiant.name": lambda c: c.suit.affiant("name"),
+    "affiant.employer": lambda c: c.suit.affiant("employer"),
+    "affiant.title": lambda c: c.suit.affiant("title"),
+    "affiant.state": lambda c: c.suit.affiant("state"),
+    "affiant.county": lambda c: c.suit.affiant("county"),
+    # service (C02, C03) and certificates of service (rule litigation.certificate_of_service)
+    "service.reissue": lambda c: c.suit.reissue() is not None,
+    "service.document": lambda c: "",  # the template's default: the summons and complaint
+    "service.document_filed_date": lambda c: "",  # the template falls back to case.filed_date
+    "service.party_name": lambda c: c.consumer_name(),
+    "service.method": lambda c: c.suit.planned_service_method(),
+    "service.address_1": _recipient(_address_line1),
+    "service.city_state_zip": _recipient(_csz),
+    "service.reason": _service_reason,
+    "service.ordinary_mail_date": _ordinary_mail_date,
+    "service.certified_result": _certified_result,
+    "service_cert.date": lambda c: long_date(c.letter_date),
+    "service_cert.method": lambda c: name_text(
+        c.rule(CERTIFICATE_RULE).get("method"), "certificate of service method"
+    ),
+    "served_document": lambda c: name_text(
+        c.facts.choices.get("served_document"), "the served document (C18 is not used yet)"
+    ),
     # SCRA
     "military.search_date": _military_date,
     "military.status": _military_status,
-    "military.identifiers_used": _gap("DMDC identifiers used are not stored (gap G14)"),
+    "military.identifiers_used": lambda c: name_text(
+        c.facts.scra_identifiers, "identifiers the DMDC search used (G14)"
+    ),
+    "scra_affiant.name": lambda c: name_text(_scra_affiant(c).name, "SCRA affiant name"),
+    "scra_affiant.title": _scra_affiant_title,
     "jdx.debtor_name": lambda c: c.consumer_name(),
 }
 

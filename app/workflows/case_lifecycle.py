@@ -19,11 +19,17 @@ People interact through Updates (each validated, then persisted by an activity):
   resume           an escalated case continues where a person says
 A step whose capabilities are restricted by an active hold WAITS (no worker held) until a hold is
 released. A missing sign-off (`lifecycle.signoff.*` rules) or an unhandled failure escalates.
+Background deadlines (`background:` in the definition, docs/litigation.md c) run beside the main
+path as durable timers: a verified starting event opens one, a closing event cancels it, and if
+it runs out it escalates (or opens a hold). They are carried across continue-as-new, and a
+lifecycle that reaches an ending keeps running until its open background deadlines are closed
+(one that runs out after the ending leaves a task for a person).
 Workflow id `lifecycle-<case uuid>`: one lifecycle per case at a time.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from datetime import date, timedelta
 from typing import Any
@@ -59,6 +65,9 @@ with workflow.unsafe.imports_passed_through():
     from app.workflows.contracts.lifecycle import (
         INTERRUPTED,
         AwaitInput,
+        BackgroundClock,
+        BackgroundElapsedInput,
+        BackgroundInput,
         BeginStepInput,
         CloseDeadlineInput,
         DeadlineInput,
@@ -146,6 +155,10 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         self._escalation_task_id: UUID | None = None
         self._resume: Target | None = None
         self._ending: str | None = None
+        # background deadlines: name -> the open clock; their timer tasks
+        self._background: dict[str, BackgroundClock] = {}
+        self._background_closed: dict[str, SeenEvent] = {}  # a close that arrived while opening
+        self._timers: list[asyncio.Task[None]] = []
 
     # ------------------------------------------------------------ queries
 
@@ -164,6 +177,9 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             escalation_reason=self._escalation_reason,
             ending=self._ending,
             steps_run=self._steps_run,
+            background={
+                name: clock.due_at for name, clock in self._background.items() if not clock.opening
+            },
         )
 
     # ------------------------------------------------------------ updates (people)
@@ -198,9 +214,27 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         if self._decision is not None or self._deciding:
             raise ValueError("A decision for this approval was already submitted")
 
+    def _closes_background(self, event_type: str) -> bool:
+        assert self._spec is not None
+        return any(
+            event_type in clock.closed_by and name in self._background
+            for name, clock in self._spec.background.items()
+        )
+
+    def _spec_for_event(self, event_type: str) -> WorkflowSpec:
+        """After an ending only an event that closes an open background deadline is taken."""
+        if (
+            self._spec is not None
+            and self._state == "ended"
+            and self._closes_background(event_type)
+        ):
+            return self._spec
+        return self._require_running()
+
     @workflow.update
     async def report_event(self, event: ReportEventInput) -> EventReported:
-        spec = self._require_running()
+        spec = self._spec_for_event(event.event_type)
+        ended = self._state == "ended"
         definition = spec.events[event.event_type]
         assert self._case_id is not None
         recorded: EventRecorded | None = None
@@ -224,6 +258,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                     occurred_on=event.occurred_on,
                     note=event.note,
                     details=event.details,
+                    court=definition.court,
                 ),
                 **ACTIVITY,
             )
@@ -235,6 +270,14 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                     occurred_on=event.occurred_on,
                 )
                 self._reported.append((self._event_seq, seen))
+                # D40: only a verified report starts or closes a background deadline
+                touches = [
+                    name
+                    for name, clock in spec.background.items()
+                    if event.event_type in (clock.started_by, *clock.closed_by)
+                ]
+                if touches and workflow.patched("background-deadlines"):
+                    await self._background_on_event(spec, seen)
             # D33: it happened before a deadline that has already run out: a person decides.
             # Applied after hold routing so a hold opened by the same report cannot drop it.
             late_reason = None
@@ -245,7 +288,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 )
             # D40: an unverified report can make a case safer, never move it forward - it still
             # opens its hold (a hold only stops actions), but it resolves no await (above).
-            if definition.hold is None:
+            # An ended case only records the event (it may close a background deadline).
+            if definition.hold is None or ended:
                 self._prefer_late_escalation(spec, late_reason)
                 return EventReported(
                     event_type=event.event_type,
@@ -296,7 +340,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
 
     @report_event.validator
     def _validate_event(self, event: ReportEventInput) -> None:
-        spec = self._require_running()
+        spec = self._spec_for_event(event.event_type)
         if event.event_type not in spec.events:
             raise ValueError(f"Unknown event {event.event_type!r}; known: {sorted(spec.events)}")
         if event.source == "person" and event.reported_by_user_id is None:
@@ -390,6 +434,11 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         self._steps_run = params.steps_run
         if params.return_stage and params.return_step:
             self._return_to = Target("step", stage=params.return_stage, step=params.return_step)
+        for name, clock in params.background.items():  # re-armed after continue-as-new
+            if clock.opening:  # the opener finished before continue-as-new; drop a leftover
+                continue
+            self._background[name] = clock
+            self._arm(name)
         if params.stage and params.step:  # continued-as-new
             self._stage = params.stage
             target = Target("step", stage=params.stage, step=params.step)
@@ -474,6 +523,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                             "steps_run": self._steps_run,
                             "return_stage": self._return_to.stage if self._return_to else None,
                             "return_step": self._return_to.step if self._return_to else None,
+                            "background": dict(self._background),
                         }
                     )
                 )
@@ -969,6 +1019,131 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             **ACTIVITY,
         )
 
+    # ------------------------------------------------------------ background deadlines
+
+    def _arm(self, name: str) -> None:
+        self._timers.append(asyncio.create_task(self._time_background(name)))
+
+    async def _background_on_event(self, spec: WorkflowSpec, seen: SeenEvent) -> None:
+        assert self._case_id is not None
+        for name, clock in spec.background.items():
+            if seen.event_type in clock.closed_by and name in self._background:
+                current = self._background[name]
+                if current.opening:
+                    # The clock is not stored until open_background returns. Remember the close
+                    # and cancel it then, or the reply is lost and the clock escalates later.
+                    self._background_closed[name] = seen
+                else:
+                    self._background.pop(name)  # its timer sees it gone and stops
+                    await self._close_deadline(current.deadline_id, "cancelled", "event", seen)
+            if (
+                seen.event_type == clock.started_by
+                and name not in self._background
+                and self._state != "ended"
+            ):
+                self._background[name] = BackgroundClock(
+                    deadline_id=workflow.uuid4(),
+                    due_at=workflow.now(),
+                    rule_ref=clock.deadline_rule,
+                    opening=True,
+                )
+                try:
+                    opened = await workflow.execute_activity_method(
+                        LifecycleActivities.open_background,
+                        BackgroundInput(
+                            case_id=self._case_id,
+                            request_id=workflow.uuid4(),
+                            name=name,
+                            rule_key=clock.deadline_rule,
+                            started_by_event_id=seen.event_id,
+                            closed_by=list(clock.closed_by),
+                        ),
+                        **ACTIVITY,
+                    )
+                except BaseException:
+                    self._background.pop(name, None)
+                    self._background_closed.pop(name, None)
+                    raise
+                arrived = self._background_closed.pop(name, None)
+                if arrived is not None:
+                    self._background.pop(name, None)
+                    await self._close_deadline(opened.deadline_id, "cancelled", "event", arrived)
+                elif self._background.get(name) is not None and self._background[name].opening:
+                    self._background[name] = opened
+                    self._arm(name)
+
+    async def _time_background(self, name: str) -> None:
+        """A durable timer beside the main path; a closing event (or the end) stops it."""
+        clock = self._background[name]
+        if clock.opening:  # the real clock replaces this before it is armed
+            return
+        remaining = clock.due_at - workflow.now()
+        if remaining > timedelta(0):
+            with contextlib.suppress(TimeoutError):
+                await workflow.wait_condition(
+                    lambda: self._background.get(name) is not clock, timeout=remaining
+                )
+        if self._background.get(name) is not clock:
+            return
+        assert self._spec is not None and self._case_id is not None and self._plan is not None
+        await workflow.execute_activity_method(
+            LifecycleActivities.background_elapsed,
+            BackgroundElapsedInput(case_id=self._case_id, deadline_id=clock.deadline_id, name=name),
+            **ACTIVITY,
+        )
+        on_elapsed = self._spec.background[name].on_elapsed
+        reason = (
+            f"background deadline {name} ran out ({clock.rule_ref}, due {clock.due_at.isoformat()})"
+        )
+        if on_elapsed.startswith("hold:"):
+            hold_type = on_elapsed.removeprefix("hold:")
+            hold_spec = self._spec.holds[hold_type]
+            await workflow.execute_activity_method(
+                LifecycleActivities.open_hold,
+                OpenHoldInput(
+                    case_id=self._case_id,
+                    request_id=workflow.uuid4(),
+                    hold_type=hold_type,
+                    title=hold_spec.title,
+                    restricts=list(hold_spec.restricts),
+                    source="event",
+                    event_type=f"{name}.elapsed",
+                ),
+                **ACTIVITY,
+            )
+            self._holds_version += 1
+            if self._state == "ended":
+                # The case has ended, so the hold routes nothing. A person still needs the task
+                # the ending promised for a deadline that runs out afterwards.
+                await self._background_attention(reason)
+            elif hold_spec.on_open and self._interrupt is None:
+                start = self._stage or self._spec.start_stage
+                self._interrupt = parse_transition(hold_spec.on_open, self._spec, start, None)
+                self._interrupt_returns = hold_spec.returns
+                self._interrupt_reason = reason
+        elif self._state == "ended" or self._interrupt is not None:
+            # Ended, or another interrupt is already waiting: don't drop the deadline. A task
+            # tells a person; replacing the pending interrupt would throw away the hold route.
+            await self._background_attention(reason)
+        else:
+            self._interrupt = Target("escalate")
+            self._interrupt_reason = reason
+        self._background.pop(name, None)
+
+    async def _background_attention(self, reason: str) -> None:
+        assert self._case_id is not None and self._plan is not None
+        await workflow.execute_activity_method(
+            LifecycleActivities.escalate,
+            EscalateInput(
+                case_id=self._case_id,
+                plan_id=self._plan.plan_id,
+                task_id=workflow.uuid4(),
+                reason=reason,
+                stage=self._stage,
+            ),
+            **ACTIVITY,
+        )
+
     async def _escalate(self, reason: str) -> Target:
         """Off the map: wait (durably) for a person to say where the case continues."""
         assert self._case_id is not None and self._plan is not None
@@ -1013,6 +1188,8 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
         )
         self._state = "ended"
         self._ending = ending_name
+        if self._background:  # open court deadlines outlive the ending (docs/litigation.md c)
+            await workflow.wait_condition(lambda: not self._background)
         return LifecycleResult(
             case_id=self._case_id,
             plan_id=self._plan.plan_id,

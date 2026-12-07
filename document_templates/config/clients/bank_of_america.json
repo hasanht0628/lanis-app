@@ -1,4 +1,7 @@
 {
+  "needs_attorney_confirmation": true,
+  "for_yale": ["O2", "O4"],
+  "confirmation_source": "Account-number masking (D10) and account-type wording (D11) are proposals; the client wording is from this package",
   "id": "bank_of_america",
   "name": "Bank of America, N.A.",
   "phone": null,

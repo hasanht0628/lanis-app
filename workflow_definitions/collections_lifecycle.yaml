@@ -1,4 +1,4 @@
-# Consumer collections lifecycle - stages 01-04 (+ the exits they need).
+# Consumer collections lifecycle - stages 01-04, then litigation part 1 (+ the exits they need).
 #
 # EDIT HERE, then run `make load-workflows`: the file is validated first (every outcome handled,
 # every target exists, every stage reachable) and a changed definition becomes a NEW VERSION in
@@ -9,16 +9,19 @@
 # Step kinds and what each can return: app/lifecycle/catalog.py. `failed` (a system failure such
 # as an agent that could not answer) escalates to a person unless a step maps it.
 #
-# Legal timings (SCRA freshness, the wait before suit) are NOT here: they are firm rules in
-# rules/baseline_rules.yaml (`lifecycle.*`), referenced by key.
+# Legal timings (SCRA freshness, the wait before suit, the answer period...) are NOT here: they
+# are firm rules in rules/baseline_rules.yaml (`lifecycle.*`, `litigation.*`), referenced by key.
+# The litigation values are BEST GUESSES (D52), refused outside local/test until Yale confirms
+# them (`make rules-status`).
 # Source of the stage design: the firm's collections lifecycle map (2023).
 
 workflow_key: collections_lifecycle
-title: Consumer collections lifecycle (pre-suit, stages 01-04)
+title: Consumer collections lifecycle (pre-suit and litigation part 1)
 description: >-
   Placement intake -> scrubs -> attorney pre-demand review -> validation notice -> pre-suit
-  collection. Stages 05 (collection activity) to 11 are not built yet: a case that gets through
-  stage 04 waits out the pre-suit period and ends as "ready for suit review".
+  wait -> suit readiness -> complaint -> service -> answer period -> default judgment
+  (docs/litigation.md). Collection activity, the contested path and post-judgment are not built
+  yet: those cases end for a person to take over.
 start_stage: placement_intake
 
 stages:
@@ -204,7 +207,348 @@ stages:
         title: Wait until suit is permitted after the notice
         wait_rule: lifecycle.suit.earliest_after_notice
         outcomes:
-          elapsed: end:ready_for_suit_review
+          elapsed: stage:suit_readiness
+
+  # ------------------------------------------------------------ 06 suit readiness (docs/litigation.md)
+  - key: suit_readiness
+    title: 06 Suit readiness
+    steps:
+      - id: readiness_check
+        kind: check
+        title: Suit-readiness conditions (each a firm rule litigation.*)
+        check: suit_readiness
+        outcomes:
+          ready: next
+          not_ready: escalate # the failed conditions are named
+
+      - id: attorney_suit_review
+        kind: approval
+        title: "Attorney: authorise the suit (interest claimed, venue basis)"
+        approval_rule: litigation.approval.suit_readiness
+        choices: suit_readiness
+        outcomes:
+          approved: stage:complaint
+          rejected: stage:closing_review
+          changes_requested: escalate
+
+  # ------------------------------------------------------------ 07 complaint and filing
+  - key: complaint
+    title: 07 Complaint and filing
+    steps:
+      - id: open_lawsuit
+        kind: action
+        title: Open the lawsuit (court, claim, service method, attorney)
+        action: open_lawsuit
+        capabilities: [file_lawsuit]
+        outcomes:
+          opened: next
+
+      - id: choose_complaint
+        kind: check
+        title: Which complaint the client uses (MID01 for Midland, else C01)
+        check: complaint_template
+        outcomes:
+          chosen: next
+
+      - id: generate_complaint
+        kind: document
+        title: Build the complaint (C01 / MID01)
+        templates: [C01, MID01]
+        template_from: [choose_complaint]
+        capabilities: [file_lawsuit]
+        outcomes:
+          generated: next
+
+      - id: approve_complaint
+        kind: document_approval
+        title: The attorney signs the complaint (the exact PDF)
+        document_step: generate_complaint
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate # fix the data, then resume at step:generate_complaint
+          rejected: escalate
+
+      - id: generate_service_instructions
+        kind: document
+        title: Build the instructions for service (C02, certified mail)
+        template: C02
+        capabilities: [file_lawsuit]
+        outcomes:
+          generated: next
+
+      - id: approve_service_instructions
+        kind: document_approval
+        title: Approve the instructions for service (the exact PDF)
+        document_step: generate_service_instructions
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate
+          rejected: escalate
+
+      - id: file_complaint
+        kind: integration
+        title: E-file the complaint and the instructions for service (one envelope)
+        provider: court_efile
+        operation: file_documents
+        capabilities: [file_lawsuit]
+        params:
+          document_steps: [generate_complaint, generate_service_instructions]
+          event_type: complaint.efiled
+        outcomes:
+          filed: next
+          rejected: escalate
+
+      - id: await_case_number
+        kind: await
+        title: Wait for the clerk's case number
+        deadline_rule: litigation.filing_confirmation
+        events: [complaint_filed]
+        outcomes:
+          complaint_filed: stage:service
+          elapsed: escalate
+
+  # ------------------------------------------------------------ 08 service
+  - key: service
+    title: 08 Service of the summons and complaint
+    steps:
+      - id: await_service
+        kind: await
+        title: Wait for the service result
+        deadline_rule: litigation.service_deadline
+        events: [service_perfected, certified_mail_unclaimed, service_refused, service_failed]
+        max_visits: 4
+        outcomes:
+          service_perfected: stage:answer_period
+          certified_mail_unclaimed: next # re-serve by ordinary mail (Civ.R. 4.6(D))
+          service_refused: step:generate_c03
+          service_failed: escalate # a new address or another method: a person decides
+          elapsed: escalate
+
+      - id: generate_reissue
+        kind: document
+        title: Build the instructions to re-serve by ordinary mail (C02)
+        template: C02
+        capabilities: [file_lawsuit]
+        outcomes:
+          generated: next
+
+      - id: approve_reissue
+        kind: document_approval
+        title: Approve the re-service instructions (the exact PDF)
+        document_step: generate_reissue
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate
+          rejected: escalate
+
+      - id: file_reissue
+        kind: integration
+        title: E-file the re-service instructions
+        provider: court_efile
+        operation: file_documents
+        capabilities: [file_lawsuit]
+        params:
+          document_steps: [generate_reissue]
+          event_type: service.reissued
+        outcomes:
+          filed: step:await_service
+          rejected: escalate
+
+      - id: generate_c03
+        kind: document
+        title: Build the motion to deem service complete (C03)
+        template: C03
+        capabilities: [file_lawsuit]
+        outcomes:
+          generated: next
+
+      - id: approve_c03
+        kind: document_approval
+        title: The attorney signs the motion to deem service (the exact PDF)
+        document_step: generate_c03
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate
+          rejected: escalate
+
+      - id: file_c03
+        kind: integration
+        title: E-file the motion to deem service complete
+        provider: court_efile
+        operation: file_documents
+        capabilities: [file_lawsuit]
+        params:
+          document_steps: [generate_c03]
+          event_type: service_motion.efiled
+        outcomes:
+          filed: step:await_service # the court's ruling arrives as service_perfected
+          rejected: escalate
+
+  # ------------------------------------------------------------ 09 answer period
+  - key: answer_period
+    title: 09 Answer period
+    steps:
+      - id: await_answer
+        kind: await
+        title: Wait for an answer, a counterclaim or a payment, or the answer period
+        deadline_rule: litigation.answer_period
+        events: [answer_filed, counterclaim_filed, payment_received]
+        outcomes:
+          answer_filed: step:attorney_contested_review
+          counterclaim_filed: step:attorney_contested_review # + the reply deadline (background)
+          payment_received: end:payment_review
+          elapsed: stage:default_judgment
+
+      - id: attorney_contested_review
+        kind: approval
+        title: "Attorney: the contested path (pleadings, discovery, settle, dismiss, other)"
+        approval_rule: litigation.approval.contested
+        choices: contested_case
+        outcomes:
+          approved: end:contested_case_review
+          rejected: escalate
+          changes_requested: escalate
+
+  # ------------------------------------------------------------ 10 default judgment
+  - key: default_judgment
+    title: 10 Default judgment
+    steps:
+      - id: default_scra_scrub
+        kind: integration
+        title: Fresh SCRA active-duty check before the default (DMDC)
+        provider: dmdc
+        operation: scra_check
+        outcomes:
+          clear: next
+          active_duty: hold:active_duty then escalate
+
+      - id: scra_reviewed
+        kind: approval
+        title: "Review the DMDC report (you sign the SCRA affidavit)"
+        approval_rule: litigation.approval.scra_review
+        outcomes:
+          approved: next
+          rejected: escalate
+          changes_requested: escalate
+
+      - id: default_notice_check
+        kind: check
+        title: Did the defendant appear? (rule litigation.default.notice_if_appeared)
+        check: default_notice
+        capabilities: [default_judgment]
+        outcomes:
+          none: next
+          contact: escalate
+
+      - id: generate_c04
+        kind: document
+        title: Build the motion for default judgment (C04)
+        template: C04
+        capabilities: [default_judgment]
+        outcomes:
+          generated: next
+
+      - id: approve_c04
+        kind: document_approval
+        title: The attorney signs the motion for default judgment (the exact PDF)
+        document_step: generate_c04
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate
+          rejected: escalate
+
+      - id: generate_c05
+        kind: document
+        title: Build the SCRA affidavit (C05)
+        template: C05
+        capabilities: [default_judgment]
+        outcomes:
+          generated: next
+
+      - id: approve_c05
+        kind: document_approval
+        title: Approve the SCRA affidavit (the exact PDF)
+        document_step: generate_c05
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate
+          rejected: escalate
+
+      - id: generate_c06
+        kind: document
+        title: Build the proposed default judgment entry (C06)
+        template: C06
+        capabilities: [default_judgment]
+        outcomes:
+          generated: next
+
+      - id: approve_c06
+        kind: document_approval
+        title: The attorney signs the proposed judgment entry (the exact PDF)
+        document_step: generate_c06
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate
+          rejected: escalate
+
+      - id: amounts_match
+        kind: check
+        title: C04, C05 and C06 state the same principal and interest
+        check: default_judgment_amounts
+        params:
+          document_steps: [generate_c04, generate_c05, generate_c06]
+        outcomes:
+          match: next
+          mismatch: escalate
+
+      - id: default_scra_fresh
+        kind: check
+        title: SCRA check still fresh by the client's rule (litigation.scra_freshness)
+        check: scrub_freshness
+        params:
+          check_type: scrub.scra
+          max_age_rule: litigation.scra_freshness
+        outcomes:
+          fresh: next
+          stale: step:default_scra_scrub # re-check, re-review, rebuild
+          missing: step:default_scra_scrub
+
+      - id: file_default_motion
+        kind: integration
+        title: E-file the motion, the SCRA affidavit and the proposed entry (one envelope)
+        provider: court_efile
+        operation: file_documents
+        capabilities: [default_judgment]
+        params:
+          document_steps: [generate_c04, generate_c05, generate_c06]
+          event_type: default_motion.efiled
+        outcomes:
+          filed: next
+          rejected: escalate
+
+      - id: await_judgment
+        kind: await
+        title: Wait for the court to enter or deny the default judgment
+        deadline_rule: litigation.judgment_wait
+        events: [judgment_entered, judgment_denied]
+        outcomes:
+          judgment_entered: next
+          judgment_denied: escalate
+          elapsed: escalate
+
+      - id: record_judgment
+        kind: action
+        title: Record the judgment
+        action: record_judgment
+        outcomes:
+          recorded: end:ready_for_post_judgment
 
   # ------------------------------------------------------------ dispute / validation request
   # Side stage (docs/disputes.md): a VERIFIED dispute_received / original_creditor_request
@@ -310,8 +654,14 @@ stages:
           changes_requested: escalate
 
 endings:
-  ready_for_suit_review:
-    title: Pre-suit period over - ready for suit review (stage 06 not built yet)
+  contested_case_review:
+    title: Answered - the attorney takes the contested path (not built yet)
+    case_status: active
+  payment_review:
+    title: Payment received during the answer period - a person reviews it
+    case_status: active
+  ready_for_post_judgment:
+    title: Judgment entered - ready for post-judgment (not built yet)
     case_status: active
   closed_returned_to_client:
     title: Closed and returned to the client
@@ -397,6 +747,12 @@ holds:
     title: Motion to vacate judgment
     restricts: [enforcement]
     release_roles: [attorney]
+  answer_reported:
+    title: An answer or counterclaim was reported (no default judgment until checked)
+    # docs/litigation.md: even an unverified report (a docket feed, the mail agent) stops a
+    # default judgment (D40: a report can make a case safer, never move it forward).
+    restricts: [default_judgment]
+    release_roles: [attorney]
   media_missing:
     title: Account media not received
     # test file: "HOLD - cannot file without media". Not a hold on the map (it is a stage 03/06
@@ -436,3 +792,122 @@ events:
   complaint_received: {title: Complaint or threat to sue, hold: complaint, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
   fraud_reported: {title: Fraud or identity theft reported, hold: fraud_identity_theft, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
   motion_to_vacate_filed: {title: Motion to vacate filed, hold: motion_to_vacate, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+
+  # ---- litigation part 1 (docs/litigation.md). Court events also write court_activities rows
+  # (`court: true`); agent / docket-feed reports stay unverified and move nothing (D40).
+  mail_returned:
+    title: A letter came back undeliverable
+    hold: null
+    needs_verification: true # an unverified report still blocks (safer, D40)
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    dated: true
+  defendant_contact:
+    title: Contact with the defendant since the suit began (call, letter, appearance)
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    needs_verification: true
+    dated: true
+  complaint_filed:
+    title: Complaint accepted by the clerk (case number assigned)
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+    details:
+      court_case_number: {text: true, required: true}
+      judge: {text: true}
+  service_perfected:
+    title: Service completed
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+    details:
+      method: {one_of: [certified_mail, ordinary_mail, personal, residence], required: true}
+  certified_mail_unclaimed:
+    title: Certified mail service returned unclaimed
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+  service_refused:
+    title: Service returned refused
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+    details:
+      method: {one_of: [certified_mail, ordinary_mail], required: true}
+      ordinary_mail_on: {text: true} # YYYY-MM-DD: the clerk's ordinary-mail service (C03)
+  service_failed:
+    title: Service failed (bad address, no such person...)
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+  answer_filed:
+    title: Answer filed
+    hold: answer_reported
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+    details:
+      answer_type: {one_of: [denial, admits, cant_pay, counterclaim, other], required: true}
+  counterclaim_filed:
+    title: Counterclaim filed
+    hold: answer_reported
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+    details:
+      served_by_mail: {one_of: ["yes", "no"]} # yes: the reply period adds the mail-service days
+  counterclaim_reply_filed:
+    title: Reply to the counterclaim filed
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+  payment_received:
+    title: Payment received
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    needs_verification: true
+    dated: true
+    details:
+      amount: {text: true, required: true}
+  judgment_entered:
+    title: Default judgment entered
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+    details:
+      amount: {text: true, required: true}
+      interest_rate: {text: true}
+      court_costs: {text: true}
+  judgment_denied:
+    title: Default judgment denied
+    hold: null
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    court: true
+    needs_verification: true
+    dated: true
+
+# Deadlines that run beside the main path (docs/litigation.md c): a verified starting event opens
+# one; a closing event cancels it; if it runs out, `on_elapsed` (escalate or hold:<type>).
+background:
+  counterclaim_reply:
+    title: Reply to the counterclaim
+    started_by: counterclaim_filed
+    deadline_rule: litigation.reply_to_counterclaim
+    closed_by: [counterclaim_reply_filed]
+    on_elapsed: escalate

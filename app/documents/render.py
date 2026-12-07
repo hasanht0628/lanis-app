@@ -24,6 +24,7 @@ from jsonschema import Draft202012Validator
 
 from app.core.errors import PermanentBusinessError
 from app.documents.library import STATE_CONTEXT_NAME, Part
+from app.rules.repository import UnconfirmedRuleError, confirmation_enforced, unconfirmed_reason
 
 PLACEHOLDER = re.compile(r"\[\s*insert\b[^\]]*\]?", re.I)
 _COMPILED: OrderedDict[str, Template] = OrderedDict()  # content sha -> compiled template
@@ -83,6 +84,14 @@ def render_html(
     """The filled HTML. `allow_placeholders` is for previews only, never for a real document."""
     template = parts.template
     check_applicable(template, parts.client_settings)
+    if not allow_placeholders and confirmation_enforced():  # D52: production gate on settings
+        for part in (parts.firm, parts.state, parts.client):
+            reason = unconfirmed_reason(part.settings())
+            if reason:
+                raise UnconfirmedRuleError(
+                    f"{part.label} is marked {reason}: refused outside local/test until an "
+                    "attorney confirms it (make rules-status)"
+                )
     problems = schema_errors(parts.schema, data)
     if problems:
         raise DocumentDataError(

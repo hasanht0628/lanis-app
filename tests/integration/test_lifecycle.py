@@ -1,8 +1,11 @@
-"""Case lifecycle end to end: definition -> generic workflow -> stages 01-04 -> pre-suit wait.
+"""Case lifecycle end to end: definition -> generic workflow -> stages 01-04 -> pre-suit wait ->
+suit readiness.
 
 Fresh migrated + seeded database, fake vendors, fake checklist model (no API cost), and Temporal's
-time-skipping test server: the 45-day pre-suit wait passes instantly while the test awaits the
-result. People act through the same paths as the CLI (approvals service, workflow updates).
+time-skipping test server: the 45-day pre-suit wait is skipped (`past_pre_suit_wait`). The seeded
+cases have no account documents, so suit readiness then escalates naming that condition
+(tests/integration/test_litigation.py runs the litigation stages). People act through the same
+paths as the CLI (approvals service, workflow updates).
 """
 
 from __future__ import annotations
@@ -106,6 +109,7 @@ async def env(
             "client": temporal.client,
             "task_queue": task_queue,
             "checklist_calls": calls,
+            "temporal": temporal,
         }
     set_model_override("pre_demand_checklist", None)
     set_tool_database(None)
@@ -163,6 +167,20 @@ async def until(
             await asyncio.sleep(0.2)
 
 
+async def past_pre_suit_wait(
+    env: dict[str, Any], handle: WorkflowHandle[Any, Any]
+) -> LifecycleProgress:
+    """Skip the 45-day pre-suit wait; the case reaches suit readiness, which escalates: the
+    seeded cases have no account documents (rule litigation.readiness.media)."""
+    await until(handle, lambda p: p.state == "waiting" and p.step == "wait_suit_eligibility")
+    await env["temporal"].sleep(timedelta(days=46))
+    progress = await until(handle, lambda p: p.state == "escalated")
+    reason = progress.escalation_reason or ""
+    assert progress.step == "readiness_check" and "readiness_check: not_ready" in reason
+    assert "media (missing: agreement or statement" in reason  # debt buyers: + bill_of_sale
+    return progress
+
+
 def at_approval(step: str) -> Callable[[LifecycleProgress], bool]:
     return lambda p: p.state == "awaiting_approval" and p.step == step
 
@@ -204,7 +222,7 @@ async def replay(client: Any, workflow_id: str) -> None:
 # ---------------------------------------------------------------- tests
 
 
-async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[str, Any]) -> None:
+async def test_a_clean_case_runs_from_intake_to_suit_readiness(env: dict[str, Any]) -> None:
     handle, target = await start(env, "SYN-00002")
     progress = await until(handle, at_approval("attorney_pre_demand_review"))
     assert (progress.workflow_key, progress.version) == ("collections_lifecycle", 1)
@@ -231,17 +249,17 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
     with pytest.raises(PermanentBusinessError):  # decided once; a second decision is refused
         await decide(env, progress.pending_approval_id, "reviewer@example.com", "reject")
 
-    result = await handle.result()  # the 45-day pre-suit wait is skipped by the test server
-    assert result.ending == "ready_for_suit_review"
-    assert (await steps(env, target))[-6:] == [
+    await past_pre_suit_wait(env, handle)  # skipped by the test server
+    assert (await steps(env, target))[-7:] == [
         ("attorney_pre_demand_review", "approved"), ("pre_print", "pass"),
         ("generate_notice", "generated"),
         ("approve_notice", "not_required"),  # L01 is approved_once: covered by the sign-off
         ("mail_notice", "mailed"), ("wait_suit_eligibility", "elapsed"),
+        ("readiness_check", "not_ready"),
     ]  # fmt: skip
 
     case = (await fetch(env, "SELECT * FROM cases WHERE id = $1", target))[0]
-    assert (case["lifecycle_stage"], case["status"]) == ("pre_suit_collection", "active")
+    assert (case["lifecycle_stage"], case["status"]) == ("suit_readiness", "active")
     scrubs = await fetch(
         env, "SELECT check_type, result FROM compliance_checks WHERE case_id = $1 "
         "ORDER BY check_type", target,
@@ -318,9 +336,10 @@ async def test_a_clean_case_runs_from_intake_to_ready_for_suit_review(env: dict[
     assert deadline["approved_rule_ref"] == "lifecycle.suit.earliest_after_notice@v1"
 
     plan = (await fetch(env, "SELECT * FROM agent_plans WHERE case_id = $1", target))[0]
-    assert plan["status"] == "completed"
+    assert plan["status"] == "active"  # escalated at suit readiness, waiting for a person
     assert json.loads(plan["plan"])["workflow_version"] == 1
     await replay(env["client"], handle.id)
+    await handle.terminate("test done")
 
 
 async def test_bankruptcy_scrub_holds_and_routes_to_closing(env: dict[str, Any]) -> None:
@@ -376,8 +395,7 @@ async def test_a_fraud_report_blocks_the_notice_until_an_attorney_releases_it(
         CaseLifecycleWorkflow.release_hold,
         release.model_copy(update={"user_id": await user(env, "attorney@example.com")}),
     )
-    result = await handle.result()
-    assert result.ending == "ready_for_suit_review"
+    await past_pre_suit_wait(env, handle)
     assert len(await fetch(env, "SELECT 1 FROM communications WHERE case_id = $1", target)) == 1
     # Built as of when the gate let it run (after the release), so it was mailed first time.
     assert len(await fetch(env, "SELECT 1 FROM documents WHERE case_id = $1", target)) == 1
@@ -459,8 +477,7 @@ async def test_an_attorney_review_notice_is_drafted_approved_then_mailed(
     await fetch(env, "UPDATE documents SET sha256 = $1 WHERE id = $2", draft["sha256"], draft["id"])
 
     await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
-    result = await handle.result()
-    assert result.ending == "ready_for_suit_review"
+    await past_pre_suit_wait(env, handle)
     [mailed] = await documents_of(env, target)
     assert mailed["status"] == "final"
     [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
@@ -507,7 +524,7 @@ async def test_changes_requested_escalates_then_a_rebuild_is_a_new_version(
     assert (pending["target_document_id"], pending["target_hash"]) == (new["id"], new["sha256"])
 
     await decide(env, progress.pending_approval_id, "attorney@example.com", "approve")
-    assert (await handle.result()).ending == "ready_for_suit_review"
+    await past_pre_suit_wait(env, handle)
     [mail] = await fetch(env, "SELECT * FROM communications WHERE case_id = $1", target)
     assert list(mail["attachment_document_ids"]) == [new["id"]]  # the approved version only
     await replay(env["client"], handle.id)

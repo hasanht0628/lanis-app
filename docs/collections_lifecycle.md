@@ -5,9 +5,12 @@ case's lifecycle (stages 01-05 of the firm's collections map), to where a case s
 step says **what happens**, **where it is defined** (data you edit) and **where it is coded**.
 
 > Built today: intake + lifecycle stages 01-04, the pre-suit wait (05), litigious review, SCRA
-> refresh and the attorney closing review. Vendors are **fakes**; the validation notice is the
-> firm's L01 template (Reg F Model Form B-1) filled from the case data; stages 05 (collection
-> activity) to 11 are not built yet.
+> refresh, disputes, the attorney closing review and **litigation part 1** (06 suit readiness ->
+> 07 complaint and filing -> 08 service -> 09 answer period -> 10 default judgment, section 3.4,
+> docs/litigation.md). Vendors are **fakes** (including e-filing); documents are the firm's
+> templates filled from the case data. Every litigation legal value is a best guess refused
+> outside local/test until an attorney confirms it (D52, `make rules-status`). Collection
+> activity, the contested path and post-judgment are not built yet.
 
 ---
 
@@ -194,7 +197,7 @@ stateDiagram-v2
     state "05 Pre-suit (wait only)" as pre_suit_collection {
         wait_suit_eligibility
     }
-    pre_suit_collection --> ReadyForSuitReview: 45 days elapsed
+    pre_suit_collection --> suit_readiness: 45 days elapsed (section 3.4)
 
     state "Closing review (attorney)" as closing_review {
         attorney_closing_review
@@ -203,7 +206,6 @@ stateDiagram-v2
     closing_review --> Escalated: rejected
 
     Escalated --> [*]: a person resumes it somewhere
-    ReadyForSuitReview --> [*]
     ClosedReturnedToClient --> [*]
 ```
 
@@ -254,12 +256,88 @@ recording the approving attorney) → 03. Rejected → closing review.
 #### 05 Pre-suit collection (wait only)
 | Step | Kind | What happens | Outcomes → where |
 |---|---|---|---|
-| `wait_suit_eligibility` | wait | `case_deadlines` row: rule `lifecycle.suit.earliest_after_notice` = 45 calendar days after `validation_notice.mailed` (mailing day excluded, no roll-forward), counted by the shared deadline math in the case's time zone; takes effect at the start of day 45 (D31). The row records rule + calendar versions and the explanation (`make case-status`). Durable timer; cancelled if a hold interrupts it | elapsed → **end: ready_for_suit_review** (case stays active) |
+| `wait_suit_eligibility` | wait | `case_deadlines` row: rule `lifecycle.suit.earliest_after_notice` = 45 calendar days after `validation_notice.mailed` (mailing day excluded, no roll-forward), counted by the shared deadline math in the case's time zone; takes effect at the start of day 45 (D31). The row records rule + calendar versions and the explanation (`make case-status`). Durable timer; cancelled if a hold interrupts it | elapsed → **06 suit readiness** (section 3.4) |
 
 #### Closing review
 | Step | Kind | What happens | Outcomes → where |
 |---|---|---|---|
 | `attorney_closing_review` | approval | Attorney approves closing and returning the account (rule `lifecycle.approval.closing_review`) | approved → **end: closed_returned_to_client** (case closed) · otherwise escalate |
+
+### 3.4 Litigation, part 1 (06-10)
+
+Plan and field map: [docs/litigation.md](litigation.md). Code:
+[app/services/litigation.py](../app/services/litigation.py) (readiness, the lawsuit, court
+events, the amount check, the judgment), the court sections of
+[app/documents/case_data.py](../app/documents/case_data.py), the background deadlines in the
+workflow. Every rule named here is a **best guess** (D52): `make rules-status` lists them and
+production refuses them until Yale confirms them (O32, O33).
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    state "06 Suit readiness" as suit_readiness {
+        readiness_check --> attorney_suit_review: ready
+    }
+    suit_readiness --> Escalated: not_ready (conditions named)
+    suit_readiness --> complaint: approved
+    state "07 Complaint and filing" as complaint {
+        open_lawsuit --> choose_complaint --> generate_complaint --> approve_complaint
+        approve_complaint --> generate_service_instructions --> approve_service_instructions
+        approve_service_instructions --> file_complaint --> await_case_number
+    }
+    complaint --> service: complaint_filed
+    state "08 Service" as service {
+        await_service --> generate_reissue: certified mail unclaimed
+        generate_reissue --> await_service: re-served (ordinary mail)
+        await_service --> generate_c03: refused
+        generate_c03 --> await_service: C03 filed
+    }
+    service --> answer_period: service_perfected
+    service --> Escalated: service_failed / 6 months
+    state "09 Answer period" as answer_period {
+        await_answer --> attorney_contested_review: answer / counterclaim
+    }
+    answer_period --> ContestedCaseReview: attorney's path chosen
+    answer_period --> PaymentReview: payment_received
+    answer_period --> default_judgment: answer period ran out
+    state "10 Default judgment" as default_judgment {
+        default_scra_scrub --> scra_reviewed --> default_notice_check --> generate_c04
+        generate_c04 --> generate_c05 --> generate_c06 --> amounts_match
+        amounts_match --> default_scra_fresh --> file_default_motion --> await_judgment
+        await_judgment --> record_judgment: judgment_entered
+    }
+    default_judgment --> ReadyForPostJudgment: recorded
+    default_judgment --> Escalated: contact / mismatch / denied / 60 days
+```
+
+| Step | Kind | What happens | Outcomes → where |
+|---|---|---|---|
+| `readiness_check` | check `suit_readiness` | Six conditions, each a firm rule, each line kept for the attorney (`result_refs.conditions`, shown in the approval): **notice** (`litigation.readiness.notice`: L01 mailed, the pre-suit deadline completed, no `mail_returned` report since - verified or not), **holds** (no active hold restricting `file_lawsuit`), **limitations** (Ohio 6 years from the later of last payment / charge-off), **scra** (`litigation.scra_freshness`: the client's `scra_freshness_days`, Barclays in business days; and clear), **media** (an agreement or statements; debt buyers also a bill of sale), **venue** (`courts.directory`: the court whose venue covers the consumer's ZIP; balance within its limit) | ready → next · not_ready → **escalate** naming each failed condition |
+| `attorney_suit_review` | approval (`choices: suit_readiness`) | The attorney sees the conditions and chooses interest (default `0%`, rule `litigation.claim`), interest start, venue basis, and for Midland the statement source. Sign-off rule `lifecycle.signoff.file_lawsuit` requires this approval before any `file_lawsuit` step | approved → 07 · rejected → closing review · changes → escalate |
+| `open_lawsuit` | action | The `lawsuits` row (status `preparing`): court from the check, claim frozen (principal = current balance + the choices), service method (`litigation.service.method`), the approving attorney assigned | opened → next |
+| `choose_complaint` / `generate_complaint` / `approve_complaint` | check / document / document_approval | MID01 for Midland, else C01; built from the lawsuit; `attorney_signs`: only the attorney named in it may approve it | → next |
+| `generate_service_instructions` / approve | document / document_approval | C02 (certified mail; `attorney_review`) | → next |
+| `file_complaint` | integration `court_efile/file_documents` (**fake**) | One envelope with C01/MID01 + C02; the release check (D28) on each; a `court_activities` `filing` row per document; lawsuit `submitted`; `complaint.efiled` event | filed → next · rejected → escalate |
+| `await_case_number` | await (`litigation.filing_confirmation`, 10 days from `complaint.efiled`) | The clerk's acceptance arrives as a **court event** `complaint_filed` (case number, judge): lawsuit `filed`, `filed_at`, case number | complaint_filed → 08 · elapsed → escalate |
+| `await_service` | await (`litigation.service_deadline`, 6 months from `complaint_filed`) | Court events `service_perfected` (method), `certified_mail_unclaimed`, `service_refused` (with the clerk's `ordinary_mail_on` for C03), `service_failed`. An event resolves one await only, so the step can wait again after a re-service | perfected → 09 · unclaimed → C02 re-issue by ordinary mail, filed, wait again · refused → C03 filed, wait again · failed / elapsed → escalate |
+| `await_answer` | await (`litigation.answer_period`, 28 days from `service_perfected`, rolled to a court day) | `answer_filed` (answer type) and `counterclaim_filed` also open the `answer_reported` hold (no default judgment) even when the report is unverified (D40); `counterclaim_filed` starts the background `counterclaim_reply` deadline | answer / counterclaim → contested review · payment → **end: payment_review** · elapsed → 10 |
+| `attorney_contested_review` | approval (`choices: contested_case`) | path: judgment_on_pleadings / discovery / settle / dismiss / other (the flows are not built) | approved → **end: contested_case_review** |
+| `default_scra_scrub` → `scra_reviewed` | integration / approval | A fresh DMDC check; the reviewer or attorney who approves `scra_reviewed` signs C05 (D22, D56). Sign-off rule `lifecycle.signoff.default_judgment` requires it before any `default_judgment` step | clear → next · active duty → hold + escalate |
+| `default_notice_check` | check | `litigation.default.notice_if_appeared`: any `defendant_contact` report since the suit began → a person decides (Civ.R. 55(A) notice) | none → next · contact → escalate |
+| `generate_c04` … `approve_c06` | document / document_approval ×3 | C04 (`attorney_signs`), C05 (`attorney_review`), C06 (`attorney_signs`; post-filing payments from `payment_records`, $0.00 when none) | → next |
+| `amounts_match` | check `default_judgment_amounts` | The claim each of C04 / C05 / C06 was built with (kept on `document.generated`) must agree: principal, interest rate, interest start | match → next · mismatch → escalate |
+| `default_scra_fresh` | check `scrub_freshness` (`litigation.scra_freshness`) | Still fresh right before filing (the client's rule) | fresh → next · stale / missing → re-scrub, re-review, rebuild |
+| `file_default_motion` | integration `court_efile/file_documents` | One envelope: C04 + C05 + C06; lawsuit `default_requested` | filed → next · rejected → escalate |
+| `await_judgment` | await (`litigation.judgment_wait`, 60 days) | Court events `judgment_entered` (amount, interest rate, costs) / `judgment_denied` | entered → next · denied / elapsed → escalate |
+| `record_judgment` | action | The `judgments` row (amount, rate as a fraction, judgment date, C06 as the evidence document) | recorded → **end: ready_for_post_judgment** |
+
+**Court events** (`court: true` in the playbook) are also `court_activities` rows linked to the
+lawsuit. A person's report is verified and moves the lawsuit; an agent / docket-feed report is
+recorded `unverified` and moves nothing (D40). **Background deadlines** (`background:` in the
+playbook, docs/litigation.md c): the counterclaim reply runs beside the main path from a verified
+`counterclaim_filed`; `counterclaim_reply_filed` closes it; if it runs out the case escalates. A
+lifecycle that reaches an ending keeps running while one is open; if it runs out after the
+ending, it leaves a task for a person.
 
 ---
 
@@ -465,9 +543,9 @@ Seed users: `attorney@example.com` (attorney + reviewer), `reviewer@example.com`
   the real YGC fields for account number, original creditor and itemization figures (the NPF
   sample file lacks them, so NPF notices are refused today); consumers outside Ohio (the
   template package is Ohio only). Open decisions: [case_data_decisions.md](case_data_decisions.md).
-* Stage 05 collection activity and stages 06-11; probate/estate handling; sending to counsel.
-* Moving running cases to a new definition version; an Ohio court calendar (court-day counting
-  refuses to run until one exists, O16); background deadlines that run alongside the main path
-  (piece 8); verification of reported events (piece 5); the mail-sorting agent that will report
-  events automatically.
+* Stage 05 collection activity; the contested path (C07, C08, C09, C19), post-judgment and
+  stage 11; probate/estate handling; sending to counsel; a real e-filing vendor and docket feed.
+* Moving running cases to a new definition version; each filing court's own closures (O16, the
+  R.C. 1.14 best guess ships as `calendar.oh_courts`); verification of reported events (piece 5);
+  the mail-sorting agent that will report events automatically.
 * Timings from the 2023 map (SCRA 30 days, 45 days to suit) need attorney confirmation.

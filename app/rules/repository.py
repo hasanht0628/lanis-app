@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ import yaml
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import ConfigurationError
 from app.db.models import PolicyRule
 
 ENFORCEMENT_FOR_OUTCOME = {
@@ -70,8 +72,62 @@ class RuleSet:
         return self.rules.get(f"intake.sol.{state}") if state else None
 
 
-async def load_rule_set(session: AsyncSession, *, at: datetime | None = None) -> RuleSet:
-    """Approved rules in force at `at` (default: now). Latest version wins per rule_key."""
+class UnconfirmedRuleError(ConfigurationError):
+    """A rule (or calendar) not confirmed by an attorney was used outside local/test."""
+
+
+def unconfirmed_reason(parameters: Mapping[str, Any]) -> str | None:
+    """Why a rule may not be used in production yet, or None (decision D52)."""
+    if parameters.get("needs_attorney_confirmation") is True:
+        return "needs_attorney_confirmation"
+    if parameters.get("placeholder") is True:
+        return "placeholder"
+    return None
+
+
+class RefusedParameters(Mapping[str, Any]):
+    """The parameters of an unconfirmed rule outside local/test: any use is refused, loudly, the
+    way fake vendors are refused there - a guessed legal value can never decide a real case."""
+
+    def __init__(self, ref: str, reason: str) -> None:
+        self._ref, self._reason = ref, reason
+
+    def _refuse(self) -> UnconfirmedRuleError:
+        return UnconfirmedRuleError(
+            f"{self._ref} is marked {self._reason}: refused outside local/test until an "
+            "attorney confirms it (make rules-status)"
+        )
+
+    def __getitem__(self, key: str) -> Any:
+        raise self._refuse()
+
+    def __iter__(self) -> Iterator[str]:
+        raise self._refuse()
+
+    def __len__(self) -> int:
+        raise self._refuse()
+
+
+def confirmation_enforced() -> bool:
+    """The production gate is on everywhere except local/test environments."""
+    from app.core.config import get_settings
+
+    return not get_settings().is_local
+
+
+async def load_rule_set(
+    session: AsyncSession,
+    *,
+    at: datetime | None = None,
+    enforce_confirmation: bool | None = None,
+) -> RuleSet:
+    """Approved rules in force at `at` (default: now). Latest version wins per rule_key.
+
+    Outside local/test (or with `enforce_confirmation=True`) a rule or calendar marked
+    `needs_attorney_confirmation` / `placeholder` is returned with RefusedParameters: reading
+    any of its values raises UnconfirmedRuleError. Only loaders that validate configuration
+    (not decide cases) pass `enforce_confirmation=False`."""
+    enforce = confirmation_enforced() if enforce_confirmation is None else enforce_confirmation
     now = at or func.now()
     rows = (
         await session.scalars(
@@ -89,7 +145,11 @@ async def load_rule_set(session: AsyncSession, *, at: datetime | None = None) ->
             rule_key=row.rule_key,
             version=row.version,
             description=row.description,
-            parameters=row.parameters,
+            parameters=(
+                RefusedParameters(f"{row.rule_key}@v{row.version}", reason)
+                if enforce and (reason := unconfirmed_reason(row.parameters))
+                else row.parameters
+            ),
             jurisdiction=row.jurisdiction,
             client_id=row.client_id,
             enforcement_type=row.enforcement_type,

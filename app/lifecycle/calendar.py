@@ -6,7 +6,8 @@ HOW to count is rule data (`policy_rules`, `deadline_check` rules), never code:
 
     count:            one or more counts applied in order, e.g. [{days: 5, unit: business_days},
                       {days: 30, unit: calendar_days}]; unit = calendar_days | business_days |
-                      court_days
+                      court_days | calendar_months (the same day N months later, or that
+                      month's last day)
     start_day:        excluded (day 0 is the start date; the first count starts the day after) |
                       included (the start date is day 1 when it counts)
     roll_forward:     none | next_open_day (a due date on a weekend / holiday moves to the next
@@ -33,8 +34,8 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-Unit = Literal["calendar_days", "business_days", "court_days"]
-UNITS: tuple[str, ...] = ("calendar_days", "business_days", "court_days")
+Unit = Literal["calendar_days", "business_days", "court_days", "calendar_months"]
+UNITS: tuple[str, ...] = ("calendar_days", "business_days", "court_days", "calendar_months")
 CALENDAR_KIND = {"business_days": "business", "court_days": "court"}
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
@@ -215,6 +216,11 @@ def due_date(
 
 
 def _count(start: date, count: Count, calendar: Calendar | None, *, included: bool) -> date:
+    if count.unit == "calendar_months":  # the same day N months later (the month's last day
+        months = start.month - 1 + count.days  # if it has no such day); `days` holds N
+        year, month = start.year + months // 12, months % 12 + 1
+        last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+        return date(year, month, min(start.day, last))
     if count.unit == "calendar_days":
         return start + timedelta(days=count.days - 1 if included and count.days else count.days)
     assert calendar is not None

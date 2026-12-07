@@ -2470,6 +2470,14 @@
       },
       "LifecycleProgress": {
         "properties": {
+          "background": {
+            "additionalProperties": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "title": "Background",
+            "type": "object"
+          },
           "blocked_by": {
             "items": {
               "type": "string"

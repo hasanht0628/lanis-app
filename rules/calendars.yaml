@@ -5,8 +5,8 @@
 # the calendar version it names (case_deadlines.calculation_inputs). Owner decision D39.
 #
 # A count that needs a year not listed here fails - add the year before it is needed.
-# There is NO Ohio court calendar yet: counting in court days refuses to run until one is
-# supplied with its source (decision D32, open item O16).
+# calendar.oh_courts is a BEST GUESS from R.C. 1.14 (D52): usable in local/test only; the
+# production gate refuses it until an attorney confirms it and adds each court's closures (O16).
 
 rules:
   - rule_key: calendar.us_federal_holidays
@@ -43,3 +43,40 @@ rules:
           - {date: "2027-12-24", name: Christmas Day (observed)}
       source: 5 U.S.C. 6103(a); observed dates for Saturday / Sunday holidays as OPM publishes them
       needs_attorney_confirmation: true
+      for_yale: [O5]
+
+  - rule_key: calendar.oh_courts
+    description: "BEST GUESS: Ohio legal holidays (R.C. 1.14) on the dates they are observed, plus weekends, as the days Ohio courts are closed. Each court's own extra closures are NOT included yet (O16)."
+    capability: count_deadlines
+    enforcement_type: deadline_check
+    parameters:
+      kind: court
+      weekend: [saturday, sunday]
+      years:
+        "2026":
+          - {date: "2026-01-01", name: New Year's Day}
+          - {date: "2026-01-19", name: Martin Luther King Day}
+          - {date: "2026-02-16", name: Washington-Lincoln Day}
+          - {date: "2026-05-25", name: Memorial Day}
+          - {date: "2026-06-19", name: Juneteenth}
+          - {date: "2026-07-03", name: Independence Day (observed - July 4 is a Saturday)}
+          - {date: "2026-09-07", name: Labor Day}
+          - {date: "2026-10-12", name: Columbus Day}
+          - {date: "2026-11-11", name: Veterans' Day}
+          - {date: "2026-11-26", name: Thanksgiving Day}
+          - {date: "2026-12-25", name: Christmas Day}
+        "2027":
+          - {date: "2027-01-01", name: New Year's Day}
+          - {date: "2027-01-18", name: Martin Luther King Day}
+          - {date: "2027-02-15", name: Washington-Lincoln Day}
+          - {date: "2027-05-31", name: Memorial Day}
+          - {date: "2027-06-18", name: Juneteenth (observed - June 19 is a Saturday)}
+          - {date: "2027-07-05", name: Independence Day (observed - July 4 is a Sunday)}
+          - {date: "2027-09-06", name: Labor Day}
+          - {date: "2027-10-11", name: Columbus Day}
+          - {date: "2027-11-11", name: Veterans' Day}
+          - {date: "2027-11-25", name: Thanksgiving Day}
+          - {date: "2027-12-24", name: Christmas Day (observed - December 25 is a Saturday)}
+      source: "R.C. 1.14 (Ohio legal holidays; a Saturday holiday observed the Friday before, a Sunday holiday the Monday after). Best guess from general knowledge: confirm the current list (especially Juneteenth) and add each filing court's own closures (O16, O32)."
+      needs_attorney_confirmation: true
+      for_yale: [O16, O32]

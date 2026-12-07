@@ -37,6 +37,7 @@ from app.lifecycle.catalog import (
     CHOICE_SPECS,
     DOCUMENT_RELEASE_OPERATIONS,
     ELAPSED,
+    MULTI_DOCUMENT_OPERATIONS,
     STEP_KINDS,
     SYSTEM_FAILURE,
     TEMPLATES,
@@ -162,6 +163,8 @@ class ExternalEvent(_Spec):
     needs_verification: bool = False  # agent / vendor reports resolve nothing until verified
     dated: bool = False  # the report must give occurred_on (required to resolve an await)
     details: dict[str, DetailField] = Field(default_factory=dict)  # structured report fields
+    # A court event: also a court_activities row linked to the case's lawsuit (docs/litigation.md)
+    court: bool = False
 
     def detail_problems(self, values: dict[str, Any]) -> list[str]:
         problems = [f"unknown detail {k!r}" for k in values if k not in self.details]
@@ -170,6 +173,18 @@ class ExternalEvent(_Spec):
             if problem:
                 problems.append(problem)
         return problems
+
+
+class BackgroundDeadline(_Spec):
+    """A deadline that runs beside the main path (docs/litigation.md c): opened by a verified
+    `started_by` event, closed by any `closed_by` event; if it runs out first, `on_elapsed`
+    (`escalate`, or `hold:<type>`, which may route the case like any hold)."""
+
+    title: str
+    started_by: str
+    deadline_rule: str
+    closed_by: list[str] = Field(min_length=1)
+    on_elapsed: str = "escalate"
 
 
 class WorkflowSpec(_Spec):
@@ -182,6 +197,7 @@ class WorkflowSpec(_Spec):
     holds: dict[str, HoldType] = Field(default_factory=dict)
     events: dict[str, ExternalEvent] = Field(default_factory=dict)
     endings: dict[str, Ending] = Field(min_length=1)
+    background: dict[str, BackgroundDeadline] = Field(default_factory=dict)
     # Who may release holds the definition does not describe (e.g. holds created at intake).
     default_release_roles: list[str] = Field(default_factory=lambda: ["attorney"])
 
@@ -329,6 +345,26 @@ def validate_definition(
         for role in event.reported_by:
             if role not in VALID_ROLES:
                 problems.append(f"event {name}: unknown role {role!r} in reported_by")
+
+    for name, clock in spec.background.items():
+        where = f"background {name}"
+        for event_name in (clock.started_by, *clock.closed_by):
+            if event_name not in spec.events:
+                problems.append(f"{where}: unknown event {event_name!r}")
+        if clock.started_by in spec.events and not spec.events[clock.started_by].dated:
+            problems.append(f"{where}: started_by {clock.started_by!r} must be a dated event")
+        if clock.started_by in clock.closed_by:
+            problems.append(f"{where}: started_by cannot also close it")
+        if rule_keys is not None and clock.deadline_rule not in rule_keys:
+            problems.append(f"{where}: rule {clock.deadline_rule!r} is not in force")
+        hold_name = clock.on_elapsed.removeprefix("hold:")
+        if clock.on_elapsed != "escalate" and (
+            not clock.on_elapsed.startswith("hold:") or hold_name not in spec.holds
+        ):
+            problems.append(f"{where}: on_elapsed must be escalate or hold:<a defined hold>")
+    started = [c.started_by for c in spec.background.values()]
+    if len(started) != len(set(started)):
+        problems.append("two background deadlines start on the same event")
 
     returning = {
         hold.on_open.removeprefix("stage:")
@@ -504,16 +540,22 @@ def _validate_document_flow(stage: Stage) -> list[str]:
                     "in this stage"
                 )
         if step.kind == "integration" and step.operation in DOCUMENT_RELEASE_OPERATIONS:
-            target = str(step.params.get("document_step") or "")
-            if kinds.get(target) != "document" or position[target] >= i:
-                problems.append(
-                    f"{where}: params.document_step {target!r} must be an earlier document step "
-                    "in this stage"
-                )
-            elif not any(position[target] < j < i and doc == target for j, doc in approvals):
-                problems.append(
-                    f"{where}: sends {target!r} without a document_approval step for it before"
-                )
+            if step.operation in MULTI_DOCUMENT_OPERATIONS:
+                targets = [str(t) for t in step.params.get("document_steps") or []]
+                if not targets:
+                    problems.append(f"{where}: params.document_steps is empty")
+            else:
+                targets = [str(step.params.get("document_step") or "")]
+            for target in targets:
+                if kinds.get(target) != "document" or position[target] >= i:
+                    problems.append(
+                        f"{where}: document step {target!r} must be an earlier document step "
+                        "in this stage"
+                    )
+                elif not any(position[target] < j < i and doc == target for j, doc in approvals):
+                    problems.append(
+                        f"{where}: sends {target!r} without a document_approval step for it before"
+                    )
     return problems
 
 
@@ -521,11 +563,17 @@ def _unreachable(spec: WorkflowSpec) -> list[str]:
     seen: set[tuple[str, str]] = set()
     start = (spec.start_stage, spec.stage(spec.start_stage).steps[0].id)
     queue: deque[tuple[str, str]] = deque([start])
-    # Holds opened by outside events can route anywhere their on_open says, from any stage.
-    for event in spec.events.values():
-        if event.hold is None:  # an event without a hold routes nothing
+    # Holds opened by outside events (or by a background deadline running out) can route anywhere
+    # their on_open says, from any stage.
+    opened_outside = [e.hold for e in spec.events.values()] + [
+        c.on_elapsed.removeprefix("hold:")
+        for c in spec.background.values()
+        if c.on_elapsed.startswith("hold:")
+    ]
+    for hold_type in opened_outside:
+        if hold_type is None or hold_type not in spec.holds:  # no hold: routes nothing
             continue
-        on_open = spec.holds[event.hold].on_open
+        on_open = spec.holds[hold_type].on_open
         if on_open is not None:
             target = parse_transition(on_open, spec, spec.stages[0].key, None)
             if target.kind == "step":

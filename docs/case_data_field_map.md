@@ -6,6 +6,14 @@ decisions ([case_data_decisions.md](case_data_decisions.md), D1-D16 decided, O1-
 The builder is `app/documents/case_data.py`; `make case-data-coverage [case=SYN-00002]` shows
 per template what it can build and what blocks it.
 
+> **Court documents (2026-11-26):** the sections `court`, `case`, `plaintiff`, `attorney`,
+> `claim`, `affiant`, `military.identifiers_used`, `scra_affiant`, `service`, `service_cert` and
+> `served_document` are now built (C01, MID01, C02-C06, C18) from the lawsuit and the litigation
+> rules. Their current sources are in [litigation.md](litigation.md) d) and decisions D63-D72;
+> where a row below still says "nothing writes it yet" or "gap" for those sections, litigation.md
+> is the one to trust (e.g. service results are the `service_perfected` /
+> `certified_mail_unclaimed` / `service_refused` court activities, not `service_completed`).
+
 **How it was made.** The field list is the union of `manifest.json` `fields` (228 fields) and a
 static scan of each template's Jinja source with its layout, partials and block overrides
 (the scan finds 2 fields the manifest misses: `cease.remedy`, `claim.interest_from`). 230 fields,

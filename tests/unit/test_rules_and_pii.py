@@ -11,7 +11,7 @@ from tests.support.intake_fixtures import RULES_FILE
 
 def test_baseline_rules_file_is_valid() -> None:
     rules = read_rule_file(RULES_FILE)
-    assert len(rules) == 36
+    assert len(rules) == 58
     for rule in rules:
         if rule["rule_key"].startswith("intake."):
             assert rule["parameters"]["outcome"] in ENFORCEMENT_FOR_OUTCOME
@@ -29,6 +29,13 @@ def test_lifecycle_timings_are_marked_for_attorney_confirmation() -> None:
         "documents.jurisdiction_timezone",
         "lifecycle.validation.period_end",
         "disputes.timely",
+        "litigation.answer_period",
+        "litigation.reply_to_counterclaim",
+        "litigation.readiness.limitations",
+        "litigation.scra_freshness",
+        "litigation.service_deadline",
+        "litigation.filing_confirmation",
+        "litigation.judgment_wait",
     }
     for rule in timed:
         assert rule["parameters"]["needs_attorney_confirmation"] is True

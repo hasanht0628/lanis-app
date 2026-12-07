@@ -34,6 +34,7 @@ from app.core.errors import (
 from app.db.models import AgentPlan, AgentTask, Approval, Case, CaseEvent, User
 from app.db.session import Database
 from app.rules.repository import load_rule_set
+from app.services import litigation
 from app.services.disputes import CHOICES_SPEC, check_choices, latest_response_choice, subject_refs
 from app.services.document_approvals import (
     apply_document_decision,
@@ -48,6 +49,13 @@ from app.workflows.contracts.approvals import (
 )
 
 log = structlog.get_logger(__name__)
+
+# D45: each choice spec (app/lifecycle/catalog.py CHOICE_SPECS) and the code that checks it.
+CHOICE_CHECKERS = {
+    CHOICES_SPEC: check_choices,
+    "suit_readiness": litigation.check_suit_choices,
+    "contested_case": litigation.check_contested_choices,
+}
 
 
 class PendingApproval(BaseModel):
@@ -159,7 +167,9 @@ async def record_decision(
                 f"({sorted(allowed_roles)})"
             )
         document = (
-            await check_document_decision(session, settings, approval)
+            await check_document_decision(
+                session, settings, approval, reviewer_user_id=params.reviewer_user_id, status=status
+            )
             if approval.target_type == "document"
             else None
         )
@@ -167,9 +177,10 @@ async def record_decision(
         choices = None
         spec = refs.get("choices_spec")
         if spec and status == "approved":
-            if spec != CHOICES_SPEC or task is None:
+            checker = CHOICE_CHECKERS.get(spec)
+            if checker is None or task is None:
                 raise ConflictError(f"Unknown choices {spec!r}")
-            choices = await check_choices(session, settings, task, params.choices)
+            choices = await checker(session, settings, task, params.choices)
         elif params.choices and not spec:
             raise ConflictError("This approval takes no choices")
         try:

@@ -9,10 +9,15 @@ visit of the same step opens a new one.
 
 Case events: `deadline.opened`, then `deadline.elapsed` (completed) or `deadline.cancelled`
 (an awaited event came first, or a hold interrupted the step).
+
+Background deadlines (docs/litigation.md c) are the same rows, tagged `background: <name>` in
+`calculation_inputs`, counted from the event that started them; when one runs out the case also
+gets a `<name>.elapsed` event.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
@@ -31,6 +36,9 @@ from app.services.lifecycle import _event
 from app.workflows.contracts.lifecycle import (
     AwaitInput,
     AwaitOpened,
+    BackgroundClock,
+    BackgroundElapsedInput,
+    BackgroundInput,
     CloseDeadlineInput,
     DeadlineInfo,
     DeadlineInput,
@@ -66,6 +74,21 @@ def _local_day(moment: datetime, timezone: str) -> date:
     return moment.astimezone(ZoneInfo(timezone)).date()
 
 
+def served_by_mail(payload: Mapping[str, Any] | None) -> bool:
+    """Whether the counting-start event was service by mail.
+
+    Reported fields live under `details` (`served_by_mail: yes` on counterclaim_filed). A
+    top-level `by_mail` is still honored for events recorded that way.
+    """
+    body = payload or {}
+    details = body.get("details")
+    if not isinstance(details, Mapping):
+        details = {}
+    if body.get("by_mail") or details.get("by_mail"):
+        return True
+    return details.get("served_by_mail") == "yes"
+
+
 def _seen_event(event: CaseEvent) -> SeenEvent:
     raw = (event.payload or {}).get("occurred_on")
     occurred_on = date.fromisoformat(raw) if isinstance(raw, str) else None
@@ -73,7 +96,14 @@ def _seen_event(event: CaseEvent) -> SeenEvent:
 
 
 async def _open(
-    session: AsyncSession, case_id: UUID, task_id: UUID, rule_key: str, events: list[str]
+    session: AsyncSession,
+    case_id: UUID,
+    task_id: UUID,
+    rule_key: str,
+    events: list[str],
+    *,
+    source_event_id: UUID | None = None,
+    background: str | None = None,
 ) -> tuple[DeadlineInfo, CaseEvent, str]:
     rules = await load_rule_set(session)
     rule = rules.get(rule_key)
@@ -85,19 +115,26 @@ async def _open(
     # One event type, or a list: counting starts at the LATEST of them (e.g. D43: the later of
     # the notice mailing and a dispute response mailing).
     from_events = [configured] if isinstance(configured, str) else list(configured)
-    # A reported event with verified:false (a vendor return nobody has confirmed) does not start
-    # the clock. System events such as validation_notice.mailed have no such flag and still do.
-    verified = CaseEvent.payload["verified"].astext
-    source = await session.scalar(
-        select(CaseEvent)
-        .where(
-            CaseEvent.case_id == case_id,
-            CaseEvent.event_type.in_(from_events),
-            or_(verified.is_(None), verified != "false"),
+    if source_event_id is not None:  # a background deadline: counted from what started it
+        source = await session.get(CaseEvent, source_event_id)
+        if source is not None and (
+            source.case_id != case_id or source.event_type not in from_events
+        ):
+            raise ConfigurationError(f"{rule.ref} does not count from {source.event_type}")
+    else:
+        # A reported event with verified:false (a vendor return nobody has confirmed) does not
+        # start the clock. System events such as validation_notice.mailed have no such flag.
+        verified = CaseEvent.payload["verified"].astext
+        source = await session.scalar(
+            select(CaseEvent)
+            .where(
+                CaseEvent.case_id == case_id,
+                CaseEvent.event_type.in_(from_events),
+                or_(verified.is_(None), verified != "false"),
+            )
+            .order_by(CaseEvent.occurred_at.desc(), CaseEvent.recorded_at.desc())
+            .limit(1)
         )
-        .order_by(CaseEvent.occurred_at.desc(), CaseEvent.recorded_at.desc())
-        .limit(1)
-    )
     if source is None:
         names = " / ".join(from_events)
         raise PermanentBusinessError(f"No verified {names} event to count {rule.ref} from")
@@ -128,7 +165,7 @@ async def _open(
             parsed,
             zone,
             calendar,
-            by_mail=bool((source.payload or {}).get("by_mail")),
+            by_mail=served_by_mail(source.payload),
             rule_ref=rule.ref,
             start_label=f"{from_event} ({source.id})",
         )
@@ -148,6 +185,7 @@ async def _open(
             "task_id": str(task_id),
             "events": events,
             "explanation": list(due.explanation),
+            **({"background": background} if background else {}),
         },
     )
     session.add(deadline)
@@ -164,6 +202,7 @@ async def _open(
                 "rule": rule.ref,
                 "calendar": calendar.ref if calendar else None,
                 "events": events,
+                **({"background": background} if background else {}),
             },
             correlation=task_id,
         )
@@ -219,6 +258,47 @@ async def open_await(db: Database, params: AwaitInput) -> AwaitOpened:
         await session.commit()
     seen = _seen_event(already) if already else None
     return AwaitOpened(deadline=info, already=seen, start_on=start_on, consumed=sorted(consumed))
+
+
+async def open_background(db: Database, params: BackgroundInput) -> BackgroundClock:
+    """A background deadline, started by a verified event (counted from that event)."""
+    async with db.session() as session:
+        info, _, _ = await _open(
+            session,
+            params.case_id,
+            params.request_id,
+            params.rule_key,
+            params.closed_by,
+            source_event_id=params.started_by_event_id,
+            background=params.name,
+        )
+        await session.commit()
+    return BackgroundClock(deadline_id=info.deadline_id, due_at=info.due_at, rule_ref=info.rule_ref)
+
+
+async def background_elapsed(db: Database, params: BackgroundElapsedInput) -> None:
+    """It ran out: `deadline.elapsed` and a `<name>.elapsed` case event (once)."""
+    await close_deadline(
+        db, CloseDeadlineInput(deadline_id=params.deadline_id, status="completed", reason="elapsed")
+    )
+    async with db.session() as session:
+        exists = await session.scalar(
+            select(CaseEvent.id).where(
+                CaseEvent.case_id == params.case_id,
+                CaseEvent.event_type == f"{params.name}.elapsed",
+                CaseEvent.correlation_id == params.deadline_id,
+            )
+        )
+        if exists is None:
+            session.add(
+                _event(
+                    params.case_id,
+                    f"{params.name}.elapsed",
+                    {"deadline_id": str(params.deadline_id), "background": params.name},
+                    correlation=params.deadline_id,
+                )
+            )
+            await session.commit()
 
 
 async def close_deadline(db: Database, params: CloseDeadlineInput) -> None:

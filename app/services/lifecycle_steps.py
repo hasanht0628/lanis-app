@@ -38,9 +38,15 @@ from app.db.models import (
 from app.db.session import Database
 from app.documents.case_data import build_case_data, case_timezone, local_date
 from app.integrations import adapter_for
-from app.lifecycle.catalog import CHECKS, DOCUMENT_RELEASE_OPERATIONS, INTEGRATIONS, TEMPLATES
+from app.lifecycle.catalog import (
+    CHECKS,
+    DOCUMENT_RELEASE_OPERATIONS,
+    INTEGRATIONS,
+    MULTI_DOCUMENT_OPERATIONS,
+    TEMPLATES,
+)
 from app.rules.repository import load_rule_set
-from app.services import deadlines, disputes
+from app.services import deadlines, disputes, litigation
 from app.services.document_approvals import (
     APPROVED_ONCE,
     approval_class,
@@ -105,6 +111,18 @@ async def run_check(db: Database, params: StepInput) -> StepResult:
             result = await disputes.choose_response(session, params)
         elif params.name == "open_disputes":
             result = await disputes.open_disputes(session, params)
+        elif params.name == "suit_readiness":
+            result = await litigation.suit_readiness(session, params)
+        elif params.name == "complaint_template":
+            result = await litigation.complaint_template(session, params)
+        elif params.name == "default_notice":
+            result = await litigation.default_notice(session, params)
+        elif params.name == "default_judgment_amounts":
+            documents = [
+                await _document_from_step(session, params, step)
+                for step in params.params["document_steps"]
+            ]
+            result = await litigation.default_judgment_amounts(session, params, documents)
         else:
             result = await _pre_print(session, params)
     assert result.outcome in CHECKS[params.name].outcomes
@@ -126,9 +144,23 @@ async def _intake_outcome(session: AsyncSession, params: StepInput) -> StepResul
 
 async def _scrub_freshness(session: AsyncSession, params: StepInput) -> StepResult:
     check_type = params.params["check_type"]
-    rule = (await load_rule_set(session)).get(params.params["max_age_rule"])
+    rules = await load_rule_set(session)
+    rule = rules.get(params.params["max_age_rule"])
     if rule is None:
         raise ConfigurationError(f"No rule {params.params['max_age_rule']!r} in force")
+    if "client_setting" in rule.parameters:  # the client's freshness (litigation.scra_freshness)
+        if check_type != litigation.SCRA_CHECK:
+            raise ConfigurationError(f"{rule.ref} only counts {litigation.SCRA_CHECK}")
+        case, _, _, client = await litigation.case_parts(session, params.case_id)
+        now = await session.scalar(select(func.now()))
+        outcome, detail, _, found = await litigation.scra_fresh(
+            session, case, client, rules, rule.rule_key, now
+        )
+        return StepResult(
+            outcome=outcome,
+            detail=f"{detail} ({rule.ref})",
+            refs={"rule": rule.ref, **({"compliance_check_id": str(found.id)} if found else {})},
+        )
     latest = await _latest_scrub(session, params.case_id, check_type)
     if latest is None or latest.completed_at is None:
         return StepResult(outcome="missing", detail=f"no completed {check_type}")
@@ -222,7 +254,18 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
                 vendor_provider
             ),
         }
-        if params.name in DOCUMENT_RELEASE_OPERATIONS:
+        filed: list[Document] = []
+        if params.name in MULTI_DOCUMENT_OPERATIONS:
+            filed = [
+                await _document_from_step(session, params, step)
+                for step in params.params["document_steps"]
+            ]
+            for each in filed:  # D28 for every document in the envelope
+                await require_releasable(session, settings, each, params.plan_id)
+            if await litigation.current_lawsuit(session, case.id) is None:
+                raise PermanentBusinessError("Nothing can be filed before the lawsuit is opened")
+            request["document_ids"] = [str(d.id) for d in filed]
+        elif params.name in DOCUMENT_RELEASE_OPERATIONS:
             if document is None:
                 document = await _document_from_step(
                     session, params, params.params["document_step"]
@@ -265,26 +308,55 @@ async def call_integration(db: Database, settings: Settings, params: StepInput) 
                 vendor_name=params.provider,
                 integration_operation_id=operation.id,
                 completed_at=func.now(),
-                metadata_={"task_id": str(params.task_id), "external_id": vendor.external_id},
+                metadata_={
+                    "task_id": str(params.task_id),
+                    "external_id": vendor.external_id,
+                    # which identifiers the search used (labels, never values): C05 (G14)
+                    **(
+                        {"identifiers_used": vendor.response["identifiers_used"]}
+                        if vendor.response.get("identifiers_used")
+                        else {}
+                    ),
+                },
             )
             session.add(check)
             await session.flush()
             refs["compliance_check_id"] = str(check.id)
             detail = f"{params.provider}: {vendor.outcome}"
-        elif params.name == "file_document":  # stub: no real e-filing adapter yet
-            assert document is not None
-            await mark_released(session, document)
+        elif params.name == "file_documents":
+            lawsuit = await litigation.record_filing(
+                session, params, filed, outcome=vendor.outcome, envelope=vendor.external_id
+            )
+            if vendor.outcome == "filed":
+                for each in filed:
+                    await mark_released(session, each)
+                    session.add(
+                        _event(
+                            case.id,
+                            "document.filed",
+                            {"document_id": str(each.id), "provider_job_id": vendor.external_id},
+                            actor_type="vendor",
+                            correlation=params.task_id,
+                        )
+                    )
             session.add(
                 _event(
                     case.id,
-                    "document.filed",
-                    {"document_id": str(document.id), "provider_job_id": vendor.external_id},
+                    (params.params.get("event_type") or "efiling.submitted")
+                    if vendor.outcome == "filed"
+                    else "efiling.rejected",
+                    {
+                        "lawsuit_id": str(lawsuit.id),
+                        "envelope": vendor.external_id,
+                        "document_ids": [str(d.id) for d in filed],
+                        "templates": [d.document_type for d in filed],
+                    },
                     actor_type="vendor",
                     correlation=params.task_id,
                 )
             )
-            refs["document_id"] = str(document.id)
-            detail = f"filed via {params.provider} ({vendor.external_id})"
+            refs |= {"lawsuit_id": str(lawsuit.id), "envelope": vendor.external_id}
+            detail = f"{vendor.outcome} via {params.provider} ({vendor.external_id})"
         else:  # mail_letter, or deliver_document by mail
             assert document is not None
             refs |= await _record_mailing(
@@ -500,6 +572,14 @@ async def generate_document(db: Database, settings: Settings, params: StepInput)
         details["answers_event_id"] = subject
     if choices.get("enclosures"):  # D47: exactly which documents, versions and hashes
         details["enclosures"] = choices["enclosures"]
+    if isinstance(built.data.get("claim"), dict):  # what the default_judgment_amounts check reads
+        details["claim"] = {
+            k: built.data["claim"][k]
+            for k in ("principal", "interest_rate", "interest_from")
+            if k in built.data["claim"]
+        }
+    if built.signer_user_id is not None:  # attorney_signs: the attorney named in it signs it
+        details["signer_user_id"] = str(built.signer_user_id)
     document = await generate_case_document(
         db,
         settings,
@@ -606,6 +686,11 @@ async def run_action(db: Database, params: StepInput) -> StepResult:
             if params.name == "classify_dispute_hold":
                 return await disputes.classify_dispute_hold(session, params)
             return await disputes.release_dispute_holds(session, params)
+    if params.name in ("open_lawsuit", "record_judgment"):
+        async with db.session() as session:
+            if params.name == "open_lawsuit":
+                return await litigation.open_lawsuit(session, params)
+            return await litigation.record_judgment(session, params)
     if params.name != "release_hold":
         raise ConfigurationError(f"Unknown action {params.name!r}")
     hold_type = params.params["hold_type"]
