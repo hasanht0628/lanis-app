@@ -34,6 +34,8 @@ class LifecycleInput(BaseModel):
     feedback: str | None = None
     last_reviewer_id: UUID | None = None
     steps_run: int = 0
+    return_stage: str | None = None  # where a returning side stage goes back to (D43)
+    return_step: str | None = None
 
 
 class LifecycleResult(BaseModel):
@@ -195,6 +197,7 @@ class RecordEventInput(BaseModel):
     source_reference: str | None = None
     occurred_on: date | None = None
     note: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class EventRecorded(BaseModel):
@@ -212,6 +215,7 @@ class RequestApprovalInput(BaseModel):
     rule_key: str
     title: str
     context_task_id: UUID | None = None  # e.g. the checklist the attorney reviews
+    choices: str | None = None  # the step's choice spec (D45), checked when it is decided
 
 
 class DocumentApprovalInput(BaseModel):
@@ -310,6 +314,7 @@ class ReportEventInput(BaseModel):
     occurred_on: date | None = None  # when it really happened (required for dated events)
     source: Literal["person", "agent", "vendor"] = "person"
     source_reference: str | None = Field(default=None, max_length=200)  # agent run / feed item
+    details: dict[str, Any] = Field(default_factory=dict)  # the event's structured fields
 
 
 class EventReported(BaseModel):

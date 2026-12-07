@@ -44,6 +44,7 @@ from app.db.models import (
     AgentTask,
     Approval,
     Case,
+    CaseEvent,
     CaseHold,
     Client,
     ComplianceCheck,
@@ -61,7 +62,10 @@ from app.rules.repository import load_rule_set
 TIMEZONE_RULE = "documents.jurisdiction_timezone"
 ITEMIZATION_RULE = "lifecycle.validation.itemization"
 PERIOD_END_RULE = "lifecycle.validation.period_end"
-RULE_KEYS = (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE)
+SIGNER_RULE = "documents.letter.signer"  # P7 (D50)
+MINI_MIRANDA_RULE = "documents.letter.mini_miranda"  # P8 (D50)
+RULE_KEYS = (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE, SIGNER_RULE, MINI_MIRANDA_RULE)
+ANSWERED_WITH_FULL_VERIFICATION = ("L02", "L04")
 PRE_DEMAND_APPROVAL_RULE = "lifecycle.approval.pre_demand"
 REPRESENTED_HOLD = "represented_by_attorney"
 SCRA_CHECK = "scrub.scra"
@@ -200,6 +204,16 @@ class CaseFacts:
     scra_completed_at: datetime | None
     rules: Mapping[str, RuleFacts]
     as_of: datetime
+    firm_name: str | None = None  # the firm settings' name (letters the firm signs, P7)
+    dispute: DisputeFacts | None = None  # the dispute a response letter answers
+    choices: Mapping[str, Any] = field(default_factory=dict)  # the attorney's choices (D45)
+
+
+@dataclass(frozen=True)
+class DisputeFacts:
+    received_at: datetime  # the dispute event's occurred_at (when we received it, D38)
+    previous_received_at: datetime | None = None  # an earlier dispute already fully answered
+    previous_response_at: datetime | None = None  # when that answer was mailed
 
 
 @dataclass(frozen=True)
@@ -209,6 +223,7 @@ class BuiltCaseData:
     rules_used: list[str]  # rule refs the values came from
     approval_id: UUID | None  # the approved attorney pre-demand review, if any
     letter_date: date | None  # the date printed on a letter (local), if the template has one
+    validation_end_date: date | None = None  # L01: the end date printed, stored on its build
 
 
 async def build_case_data(
@@ -218,8 +233,12 @@ async def build_case_data(
     *,
     as_of: datetime,
     plan_id: UUID | None = None,
+    subject_event_id: UUID | None = None,
+    choices: Mapping[str, Any] | None = None,
 ) -> BuiltCaseData:
-    """Facts from the database -> case data for `template_key`, as of `as_of` (D9)."""
+    """Facts from the database -> case data for `template_key`, as of `as_of` (D9).
+    `subject_event_id`: the case event a response letter answers (a dispute); `choices`: the
+    attorney's structured choices for it (enclosures, answer)."""
     async with db.session() as session:
         case = await session.get(Case, case_id)
         if case is None:
@@ -227,9 +246,16 @@ async def build_case_data(
         client = await session.get(Client, case.client_id)
         assert client is not None
         parts = await current_template_set(session, template_key, client_document_settings(client))
-        facts = await load_case_facts(session, case, client, parts, as_of=as_of, plan_id=plan_id)
-    data, rules_used, letter = build_from_facts(facts, template_fields(parts.template))
-    return BuiltCaseData(data, parts, rules_used, facts.pre_demand_approval_id, letter)
+        facts = await load_case_facts(
+            session, case, client, parts, as_of=as_of, plan_id=plan_id,
+            subject_event_id=subject_event_id, choices=choices,
+        )  # fmt: skip
+    extras: dict[str, Any] = {}
+    data, rules_used, letter = build_from_facts(facts, template_fields(parts.template), extras)
+    return BuiltCaseData(
+        data, parts, rules_used, facts.pre_demand_approval_id, letter,
+        validation_end_date=extras.get("validation_end_date"),
+    )  # fmt: skip
 
 
 async def load_case_facts(
@@ -240,6 +266,8 @@ async def load_case_facts(
     *,
     as_of: datetime,
     plan_id: UUID | None = None,
+    subject_event_id: UUID | None = None,
+    choices: Mapping[str, Any] | None = None,
 ) -> CaseFacts:
     """Every database read the builder needs, as raw facts (no formatting, no decisions)."""
     if as_of.tzinfo is None:
@@ -340,7 +368,41 @@ async def load_case_facts(
         scra_completed_at=scra.completed_at if scra else None,
         rules=rules,
         as_of=as_of,
+        firm_name=parts.firm.settings().get("name"),
+        dispute=await _dispute_facts(session, case.id, subject_event_id),
+        choices=dict(choices or {}),
     )
+
+
+async def _dispute_facts(
+    session: Any, case_id: UUID, subject_event_id: UUID | None
+) -> DisputeFacts | None:
+    """The dispute a response answers, and the latest earlier dispute we already answered with
+    a full verification (L02 / L04) - what L18 refers back to."""
+    if subject_event_id is None:
+        return None
+    subject = await session.get(CaseEvent, subject_event_id)
+    if subject is None or subject.case_id != case_id:
+        raise NotFoundError(f"Event {subject_event_id} is not on this case")
+    mailed = (
+        await session.scalars(
+            select(CaseEvent)
+            .where(CaseEvent.case_id == case_id, CaseEvent.event_type == "dispute_response.mailed")
+            .order_by(CaseEvent.occurred_at.desc())
+        )
+    ).all()
+    for response in mailed:
+        payload = response.payload or {}
+        answered = payload.get("answers_event_id")
+        if (
+            payload.get("template") in ANSWERED_WITH_FULL_VERIFICATION
+            and answered
+            and (answered != str(subject.id))
+        ):
+            earlier = await session.get(CaseEvent, UUID(answered))
+            if earlier is not None:
+                return DisputeFacts(subject.occurred_at, earlier.occurred_at, response.occurred_at)
+    return DisputeFacts(subject.occurred_at)
 
 
 async def case_timezone(session: Any, case_id: UUID, *, at: datetime | None = None) -> str:
@@ -400,6 +462,31 @@ class _Context:
             raise Missing(f"no firm rule {key} in force")
         self.rules_used.add(found.ref)
         return found.parameters
+
+    # ---- letters (P7) and disputes
+    def signer(self) -> tuple[str, str]:
+        params = self.rule(SIGNER_RULE)
+        if params.get("signer") != "firm":
+            raise Missing(f"{SIGNER_RULE}: only signer firm is supported")
+        return name_text(self.facts.firm_name, "firm name"), ""
+
+    def dispute_date(self, which: str) -> date:
+        dispute = self.facts.dispute
+        if dispute is None:
+            raise Missing("no dispute is being answered")
+        moment = getattr(dispute, which)
+        if moment is None:
+            raise Missing("no earlier dispute was answered with a full verification")
+        return local_date(moment, self.timezone)
+
+    def enclosure_titles(self) -> list[str]:
+        if self.facts.dispute is None:
+            raise Missing("no dispute is being answered")
+        titles = [name_text(e.get("title"), "enclosure title")
+                  for e in self.facts.choices.get("enclosures") or []]  # fmt: skip
+        if not titles:
+            raise Missing("no enclosures were chosen (D47)")
+        return titles
 
     # ---- consumer / address
     @cached_property
@@ -755,9 +842,15 @@ RESOLVERS: dict[str, Resolver] = {
     "letter.date": lambda c: long_date(c.letter_date),
     "letter.reference": lambda c: name_text(c.facts.case_number, "case number"),
     "letter.attorney_reviewed": _attorney_reviewed,
-    "letter.signer": _rule_needed("documents.letter.signer (P7)"),
-    "letter.signer_title": _rule_needed("documents.letter.signer (P7)"),
-    "letter.mini_miranda_full": _rule_needed("documents.letter.mini_miranda (P8)"),
+    "letter.signer": lambda c: c.signer()[0],
+    "letter.signer_title": lambda c: c.signer()[1],
+    "letter.mini_miranda_full": lambda c: bool(c.rule(MINI_MIRANDA_RULE).get("full_statement")),
+    # dispute responses (docs/disputes.md f)
+    "dispute.received_date": lambda c: long_date(c.dispute_date("received_at")),
+    "dispute.previous_received_date": lambda c: long_date(c.dispute_date("previous_received_at")),
+    "dispute.previous_response_date": lambda c: long_date(c.dispute_date("previous_response_at")),
+    "dispute.enclosures": lambda c: c.enclosure_titles(),
+    "dispute.response": lambda c: " ".join(str(c.facts.choices.get("answer") or "").split()),
     # recipient = the consumer (letters to counsel are refused until O8)
     "recipient.name": _recipient(lambda c: c.consumer_name()),
     "recipient.firm": _recipient(lambda c: ""),
@@ -833,9 +926,10 @@ def coverage(fields: frozenset[str]) -> tuple[list[str], list[str]]:
 
 
 def build_from_facts(
-    facts: CaseFacts, fields: frozenset[str]
+    facts: CaseFacts, fields: frozenset[str], extras: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], list[str], date | None]:
-    """(case data, rule refs used, letter date). Raises CaseDataError naming every problem."""
+    """(case data, rule refs used, letter date). Raises CaseDataError naming every problem.
+    `extras` (optional) receives raw values worth keeping on the build (validation_end_date)."""
     context = _Context(facts)
     problems: list[str] = []
     # D7: a template package covers one state.
@@ -863,6 +957,8 @@ def build_from_facts(
     if problems:
         raise CaseDataError(facts.template_key, facts.case_number, problems)
     letter = context.letter_date if "letter.date" in fields else None
+    if extras is not None and "validation.end_date" in fields:
+        extras["validation_end_date"] = context.validation_end
     return data, sorted(context.rules_used), letter
 
 

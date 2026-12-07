@@ -321,6 +321,18 @@ async def require_releasable(
         raise DocumentNotReleasableError(f"{where} is {document.status}, not approved")
     if await stored_sha256(settings, document) != document.sha256:
         raise DocumentNotReleasableError(f"{where}: stored file does not match its sha256")
+    # D47: every enclosure recorded on the letter's build must still be exactly that file.
+    for enclosure in (await generated_event(session, document)).get("enclosures") or []:
+        attached = await session.get(Document, UUID(enclosure["document_id"]))
+        if (
+            attached is None
+            or attached.sha256 != enclosure["sha256"]
+            or attached.version != enclosure["version"]
+            or await stored_sha256(settings, attached) != enclosure["sha256"]
+        ):
+            raise DocumentNotReleasableError(
+                f"{where}: enclosure {enclosure['document_id']} changed since the letter was built"
+            )
     rules = await load_rule_set(session)
     cls = approval_class(rules, document.document_type)
     if cls == APPROVED_ONCE:

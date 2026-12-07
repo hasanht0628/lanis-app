@@ -192,6 +192,12 @@ async def test_an_attorney_signs_off_through_the_api(env: dict[str, Any]) -> Non
         refused = await http.post(f"/api/v1/approvals/{item['id']}/decision", headers=headers,
                                   json={"decision": "approve"})  # fmt: skip
         assert refused.status_code == 422, refused.text
+    # This approval asks for no structured choices; the body still has to reach the workflow.
+    extra = await http.post(
+        f"/api/v1/approvals/{item['id']}/decision", headers=attorney,
+        json={"decision": "approve", "choices": {"response": "L02"}},
+    )  # fmt: skip
+    assert extra.status_code == 422 and "takes no choices" in extra.text
     decided = await http.post(f"/api/v1/approvals/{item['id']}/decision", headers=attorney,
                               json={"decision": "approve", "notes": "Looks right."})  # fmt: skip
     assert decided.status_code == 200 and decided.json()["status"] == "approved"
@@ -215,6 +221,7 @@ async def test_an_attorney_signs_off_through_the_api(env: dict[str, Any]) -> Non
     decided_list = (await http.get("/api/v1/approvals?status=approved", headers=operator)).json()
     assert len(decided_list) == 1  # not also matched to the L01 step that names it (D14)
     assert decided_list[0]["reviewer"]["email"] == "attorney@example.com"
+    await env["client"].get_workflow_handle(f"lifecycle-{case}").terminate("test done")
 
 
 # ---------------------------------------------------------------- needs attention
@@ -381,7 +388,12 @@ async def test_a_dated_event_report_keeps_occurred_on(env: dict[str, Any]) -> No
     response = await http.post(
         f"/api/v1/cases/{case}/events",
         headers=operator,
-        json={"event_type": "dispute_received", "occurred_on": "2026-11-20", "note": "by phone"},
+        json={
+            "event_type": "dispute_received",
+            "occurred_on": "2026-11-20",
+            "note": "by phone",
+            "details": {"channel": "phone", "disputes": ["amount"]},
+        },
     )
     assert response.status_code == 202, response.text
     [row] = await fetch(
@@ -389,5 +401,7 @@ async def test_a_dated_event_report_keeps_occurred_on(env: dict[str, Any]) -> No
         "SELECT payload FROM case_events WHERE case_id = $1 AND event_type = 'dispute_received'",
         case,
     )
-    assert json.loads(row["payload"])["occurred_on"] == "2026-11-20"
+    payload = json.loads(row["payload"])
+    assert payload["occurred_on"] == "2026-11-20"
+    assert payload["details"] == {"channel": "phone", "disputes": ["amount"]}
     await env["client"].get_workflow_handle(f"lifecycle-{case}").terminate("test done")

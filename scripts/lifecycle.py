@@ -2,8 +2,9 @@
 
   make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]   start (needs `make worker`)
   make case-status case=SYN-00002                                where is it, what happened
-  make case-event case=SYN-00002 event=dispute_received by=operator@example.com [note="..."]
-      [occurred_on=YYYY-MM-DD]   (required for dated events; events may open no hold)
+  make case-event case=SYN-00002 event=dispute_received by=operator@example.com \
+      occurred_on=YYYY-MM-DD details='{"channel":"mail","disputes":["amount"]}'
+      (dated events need occurred_on; a dispute also needs channel and disputes)
   make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
   make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
 Approvals: `make approvals` / `make decide ...` (same as for agent proposals).
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Awaitable
 from datetime import date
@@ -201,6 +203,7 @@ async def main(args: argparse.Namespace) -> int:
                     user_id=by,
                     note=args.note,
                     occurred_on=date.fromisoformat(args.occurred_on) if args.occurred_on else None,
+                    details=json.loads(args.details) if args.details else {},
                 )
             )
         if args.command == "release":
@@ -231,6 +234,9 @@ if __name__ == "__main__":
     event.add_argument("case")
     event.add_argument("event")
     event.add_argument("--occurred-on", default=None, help="YYYY-MM-DD it happened (dated events)")
+    event.add_argument(
+        "--details", default=None, help='JSON, e.g. {"channel": "mail", "disputes": ["amount"]}'
+    )
     release = sub.add_parser("release")
     release.add_argument("case")
     release.add_argument("hold")

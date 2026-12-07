@@ -17,6 +17,7 @@ from app.documents.case_data import (
     Address,
     CaseDataError,
     CaseFacts,
+    DisputeFacts,
     Missing,
     RuleFacts,
     Transaction,
@@ -78,7 +79,17 @@ def facts(**changes: Any) -> CaseFacts:
         has_lawsuit=False,
         scra_result="clear",
         scra_completed_at=datetime(2026, 11, 20, 4, 30, tzinfo=UTC),
-        rules={k: rule(k) for k in (TIMEZONE_RULE, ITEMIZATION_RULE, PERIOD_END_RULE, CALENDAR)},
+        rules={
+            k: rule(k)
+            for k in (
+                TIMEZONE_RULE,
+                ITEMIZATION_RULE,
+                PERIOD_END_RULE,
+                CALENDAR,
+                "documents.letter.signer",
+                "documents.letter.mini_miranda",
+            )
+        },
         as_of=AS_OF,
     )
     return dataclasses.replace(base, **changes)
@@ -344,13 +355,10 @@ def test_lawsuit_fields_are_not_supported_once_a_lawsuit_exists() -> None:
 
 
 def test_unsupported_sections_fail_clearly() -> None:
-    l02 = template_fields(LIBRARY.templates["L02"])
-    found = problems(facts(template_key="L02"), l02)
-    assert "section dispute not supported yet" in found
-    assert any(p.startswith("letter.signer: needs firm rule") for p in found)
-    sections, unsourced = coverage(l02)
-    assert sections == ["dispute"]
-    assert unsourced == ["letter.mini_miranda_full", "letter.signer", "letter.signer_title"]
+    l06 = template_fields(LIBRARY.templates["L06"])  # settlement offer: no settlement data yet
+    found = problems(facts(template_key="L06"), l06)
+    assert "section settlement not supported yet" in found
+    assert coverage(l06) == (["settlement"], [])
 
 
 def test_scra_fields() -> None:
@@ -373,10 +381,75 @@ def test_template_fields_come_from_the_source() -> None:
     assert not any(f.startswith(("firm.", "client.", "doc.", "part.")) for f in c02)
 
 
-def test_only_l01_is_buildable_today() -> None:
+def test_buildable_templates_from_the_builders_side() -> None:
     templates = LIBRARY.templates.items()
     ready = [key for key, part in templates if coverage(template_fields(part)) == ([], [])]
-    assert ready == ["L01"]
+    assert ready == ["L01", "L02", "L03", "L04", "L15", "L18"]
+
+
+# ---------------------------------------------------------------- dispute responses
+
+
+DISPUTE = DisputeFacts(received_at=datetime(2026, 11, 20, 15, 0, tzinfo=UTC))
+ENCLOSURES = {
+    "enclosures": [
+        {"document_id": "d1", "version": 1, "sha256": "a" * 64, "title": "Loan agreement"},
+        {"document_id": "d2", "version": 1, "sha256": "b" * 64, "title": "Bill of sale"},
+    ],
+    "answer": "The balance  includes the charge-off amount only.",
+}
+
+
+def test_l02_builds_with_the_dispute_and_its_enclosures() -> None:
+    l02 = template_fields(LIBRARY.templates["L02"])
+    data, rules_used, _ = build_from_facts(
+        facts(template_key="L02", dispute=DISPUTE, choices=ENCLOSURES, firm_name="Example Law"),
+        l02,
+    )
+    assert data["dispute"] == {
+        "received_date": "November 20, 2026",
+        "enclosures": ["Loan agreement", "Bill of sale"],
+        "response": "The balance includes the charge-off amount only.",
+    }
+    assert (data["letter"]["signer"], data["letter"]["signer_title"]) == ("Example Law", "")
+    assert data["letter"]["mini_miranda_full"] is False  # P8: the short statement
+    assert {"documents.letter.signer@v1", "documents.letter.mini_miranda@v1"} <= set(rules_used)
+    parts = template_set(LIBRARY, "L02", "default")
+    html = render_html(parts, data)
+    assert "Bill of sale" in html and "November 20, 2026" in html
+
+
+def test_dispute_fields_fail_by_name_when_missing() -> None:
+    l02 = template_fields(LIBRARY.templates["L02"])
+    found = failing_fields(facts(template_key="L02", firm_name="Example Law"), l02)
+    assert {"dispute.received_date", "dispute.enclosures"} <= found  # no dispute at all
+    no_enclosures = failing_fields(
+        facts(template_key="L02", dispute=DISPUTE, firm_name="Example Law"), l02
+    )
+    assert no_enclosures == {"dispute.enclosures"}
+    no_firm = failing_fields(facts(template_key="L02", dispute=DISPUTE, choices=ENCLOSURES), l02)
+    assert no_firm == {"letter.signer", "letter.signer_title"}
+
+
+def test_l18_needs_the_earlier_answered_dispute() -> None:
+    l18 = template_fields(LIBRARY.templates["L18"])
+    assert failing_fields(facts(template_key="L18", dispute=DISPUTE, firm_name="X"), l18) == {
+        "dispute.previous_received_date", "dispute.previous_response_date",
+    }  # fmt: skip
+    earlier = DisputeFacts(
+        received_at=DISPUTE.received_at,
+        previous_received_at=datetime(2026, 8, 2, 14, 0, tzinfo=UTC),
+        previous_response_at=datetime(2026, 8, 20, 14, 0, tzinfo=UTC),
+    )
+    data, _, _ = build_from_facts(facts(template_key="L18", dispute=earlier, firm_name="X"), l18)
+    assert data["dispute"]["previous_received_date"] == "August 2, 2026"
+    assert data["dispute"]["previous_response_date"] == "August 20, 2026"
+
+
+def test_l01_returns_its_validation_end_date_for_the_build() -> None:
+    extras: dict[str, Any] = {}
+    build_from_facts(facts(), L01, extras)
+    assert extras["validation_end_date"] == date(2027, 1, 2)
 
 
 def test_pdf_dates_are_stamped_without_moving_bytes() -> None:

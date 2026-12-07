@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from uuid import UUID
 
@@ -45,6 +46,7 @@ async def main(args: argparse.Namespace) -> int:
             reviewer_user_id=await user_id_for_email(db, args.reviewer),
             decision=args.decision,
             notes=args.notes or None,
+            choices=json.loads(args.choices) if args.choices else None,
         )
         print(f"Recorded: approval {recorded.approval_id} -> {recorded.status}")
         return 0
@@ -66,4 +68,7 @@ if __name__ == "__main__":
     )
     decide.add_argument("--reviewer", required=True, help="reviewer email")
     decide.add_argument("--notes", default="")
+    decide.add_argument(
+        "--choices", default="", help='JSON, e.g. {"response": "L02", "enclosures": ["<doc id>"]}'
+    )
     sys.exit(asyncio.run(main(parser.parse_args())))

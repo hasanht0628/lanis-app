@@ -206,6 +206,96 @@ stages:
         outcomes:
           elapsed: end:ready_for_suit_review
 
+  # ------------------------------------------------------------ dispute / validation request
+  # Side stage (docs/disputes.md): a VERIFIED dispute_received / original_creditor_request
+  # opens dispute_pending, which routes here and comes back with `return` (D43, D44).
+  - key: dispute_response
+    title: Dispute or validation request response
+    # One pass per open dispute. The default of 3 would stop the fourth dispute in one entry.
+    steps:
+      - id: apply_dispute_hold
+        kind: action
+        title: Classify the dispute (timely? written?) and set its hold by rule
+        max_visits: 100
+        action: classify_dispute_hold
+        outcomes:
+          kept: next # timely and written: all collection stays stopped
+          downgraded: next # late or oral: dispute_pending swapped for dispute (suit only)
+          not_verified: return # only unverified reports: the hold stays, nothing is sent (D40)
+          nothing_open: return
+
+      - id: choose_dispute_response
+        kind: check
+        title: Which letter answers it (rule disputes.response)
+        max_visits: 100
+        check: dispute_response
+        outcomes:
+          staff: step:generate_dispute_response # L03: no attorney choice needed
+          attorney: next # L02 / L04 / a possible L18
+
+      - id: attorney_dispute_review
+        kind: approval
+        title: "Attorney: confirm the response, pick the enclosures"
+        max_visits: 100
+        approval_rule: disputes.approval.response
+        choices: dispute_response
+        outcomes:
+          approved: next
+          rejected: escalate
+          changes_requested: escalate
+
+      - id: generate_dispute_response
+        kind: document
+        title: Build the dispute response letter (chosen template)
+        max_visits: 100
+        templates: [L02, L03, L04, L18]
+        template_from: [attorney_dispute_review, choose_dispute_response]
+        capabilities: [send_dispute_response]
+        outcomes:
+          generated: next
+
+      - id: approve_dispute_response
+        kind: document_approval
+        title: Approve the dispute response (the exact PDF)
+        max_visits: 100
+        document_step: generate_dispute_response
+        outcomes:
+          approved: next
+          not_required: next
+          changes_requested: escalate # fix the data, then resume at step:generate_dispute_response
+          rejected: escalate
+
+      - id: deliver_dispute_response
+        kind: integration
+        title: Deliver the response and its enclosures (channel by firm rule; mail now)
+        max_visits: 100
+        provider: delivery
+        operation: deliver_document
+        capabilities: [send_dispute_response]
+        params:
+          document_step: generate_dispute_response
+          event_type: dispute_response.mailed
+        outcomes:
+          delivered: next
+          letter_date_passed: step:generate_dispute_response
+
+      - id: release_dispute_hold
+        kind: action
+        title: Release the answered dispute's holds (rule disputes.release_on_mailing)
+        max_visits: 100
+        action: release_dispute_holds
+        outcomes:
+          released: next
+
+      - id: more_disputes
+        kind: check
+        title: Another dispute still open?
+        max_visits: 100
+        check: open_disputes
+        outcomes:
+          more: step:apply_dispute_hold
+          none: return
+
   # ------------------------------------------------------------ exit
   - key: closing_review
     title: Closing review (attorney)
@@ -240,6 +330,14 @@ endings:
 # Where the client's intake test cases (docs/case file/NPF_test_cases.csv) and the lifecycle map
 # differ, the test cases win (project owner, 2026-11-16) - marked "test file:" below.
 holds:
+  dispute_pending:
+    title: Dispute or request awaiting our response (collection stopped)
+    # docs/disputes.md D41: a reported dispute / original-creditor request stops all collection
+    # until the response is mailed; a late or oral one is swapped for `dispute` by rule.
+    restricts: [contact_consumer, call, text, email, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    release_roles: [attorney]
+    on_open: stage:dispute_response
+    returns: true
   dispute:
     title: Dispute or validation request
     # test file: "HOLD - verify before suit" (the map stops all collection).
@@ -253,14 +351,14 @@ holds:
   bankruptcy:
     title: Bankruptcy
     # At intake the test file REJECTs bankruptcy (no case). Found later: closing review (map).
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement, send_dispute_response]
     release_roles: [attorney]
     on_open: stage:closing_review
   deceased:
     title: Deceased
     # test file: "ROUTE - probate/estate, no suit vs debtor" (the map closes the account). Estate
     # handling is not built yet: a person decides where the case goes.
-    restricts: [file_lawsuit, default_judgment, contact_consumer, send_validation_notice]
+    restricts: [file_lawsuit, default_judgment, contact_consumer, send_validation_notice, send_dispute_response]
     release_roles: [attorney]
     on_open: escalate
   active_duty:
@@ -270,30 +368,30 @@ holds:
     release_roles: [attorney]
   hardship:
     title: Hardship
-    restricts: [contact_consumer, file_lawsuit]
+    restricts: [contact_consumer, file_lawsuit, send_dispute_response]
     release_roles: [attorney, reviewer]
   litigious_consumer:
     title: Litigious consumer
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit]
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, send_dispute_response]
     release_roles: [attorney]
     on_open: stage:litigious_review
   represented_by_attorney:
     title: Represented by an attorney (communicate through counsel)
     # test file: "FLAG - contact counsel only" (same as the map).
-    restricts: [contact_consumer]
+    restricts: [contact_consumer, send_dispute_response]
     release_roles: [attorney]
   client_recall:
     title: Client recall
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement]
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, enforcement, send_dispute_response]
     release_roles: []
     on_open: stage:closing_review
   complaint:
     title: Complaint or threat to sue
-    restricts: [contact_consumer, file_lawsuit]
+    restricts: [contact_consumer, file_lawsuit, send_dispute_response]
     release_roles: [attorney]
   fraud_identity_theft:
     title: Fraud or identity theft
-    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment]
+    restricts: [contact_consumer, send_validation_notice, file_lawsuit, default_judgment, send_dispute_response]
     release_roles: [attorney]
   motion_to_vacate:
     title: Motion to vacate judgment
@@ -310,7 +408,24 @@ holds:
 # Reported events (make case-event). Each may open a hold and/or resolve an await step; who
 # may report it and whether it must be verified first are part of the event (D35, D36).
 events:
-  dispute_received: {title: Dispute or validation request received, hold: dispute, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
+  dispute_received:
+    title: Dispute or validation request received
+    hold: dispute_pending
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    needs_verification: true # a person's report is verified; agent / vendor ones are not (D35)
+    dated: true # occurred_on = the day we received it
+    details:
+      channel: {one_of: [mail, email, fax, portal, phone, in_person], required: true}
+      disputes: {any_of: [whole_debt, amount, identity, other], required: true}
+      other: {text: true}
+  original_creditor_request:
+    title: Request for the original creditor's name and address
+    hold: dispute_pending
+    reported_by: [operator, reviewer, attorney, firm_admin]
+    needs_verification: true # a person's report is verified; agent / vendor ones are not (D35)
+    dated: true
+    details:
+      channel: {one_of: [mail, email, fax, portal, phone, in_person], required: true}
   cease_and_desist_received: {title: Cease and desist received, hold: cease_and_desist, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
   bankruptcy_notice: {title: Bankruptcy notice received, hold: bankruptcy, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}
   death_notice: {title: Notice of death received, hold: deceased, reported_by: [operator, reviewer, attorney, firm_admin], needs_verification: false}

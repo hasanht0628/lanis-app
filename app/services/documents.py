@@ -166,3 +166,85 @@ async def generate_case_document(
     return GeneratedDocument(
         document_id=document.id, sha256=sha256, template=parts.template.label, versions=versions
     )
+
+
+# ---------------------------------------------------------------- account documents (D47)
+
+ACCOUNT_MEDIA = "account_media"
+MEDIA_KINDS = (
+    "agreement",
+    "statement",
+    "bill_of_sale",
+    "chain_of_title",
+    "payment_history",
+    "other",
+)
+
+
+async def attach_account_document(
+    db: Database,
+    settings: Settings,
+    *,
+    case_id: UUID,
+    data: bytes,
+    kind: str,
+    title: str,
+    attached_by: UUID,
+) -> GeneratedDocument:
+    """Store an account document (agreement, statement, bill of sale ...) a person attaches to a
+    case, so a letter can enclose it: encrypted file, `documents` row (type account_media,
+    status final, sha256) and a `document.attached` event recording who attached it and when."""
+    from app.db.models import User
+
+    if kind not in MEDIA_KINDS:
+        raise ConfigurationError(f"kind must be one of {MEDIA_KINDS}")
+    if not data.startswith(b"%PDF"):
+        raise ConfigurationError("Only PDF files can be attached")
+    if not title.strip() or len(title) > 200:
+        raise ConfigurationError("A title (up to 200 characters) is required")
+    async with db.session() as session:
+        case = await session.get(Case, case_id)
+        person = await session.get(User, attached_by)
+        if case is None:
+            raise NotFoundError(f"Case {case_id} not found")
+        if person is None or person.status != "active":
+            raise ConfigurationError("The person attaching must be an active user")
+    storage_key, sha256 = await object_store(settings).put_bytes("documents", data)
+    async with db.session() as session:
+        document = Document.new_root(
+            case_id=case_id,
+            document_type=ACCOUNT_MEDIA,
+            title=" ".join(title.split()),
+            source_type=f"upload:{kind}",
+            storage_key=storage_key,
+            sha256=sha256,
+            mime_type=PDF,
+            status="final",
+            created_by_actor_type="human",
+            created_by_actor_id=attached_by,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            _event(
+                case_id,
+                "document.attached",
+                {"document_id": str(document.id), "kind": kind, "sha256": sha256},
+                actor_type="human",
+                actor_id=attached_by,
+            )
+        )
+        await session.commit()
+    return GeneratedDocument(document_id=document.id, sha256=sha256, template=ACCOUNT_MEDIA,
+                             versions=[])  # fmt: skip
+
+
+async def case_documents(db: Database, case_id: UUID) -> list[Document]:
+    async with db.session() as session:
+        return list(
+            await session.scalars(
+                select(Document)
+                .where(Document.case_id == case_id)
+                .order_by(Document.created_at, Document.version)
+            )
+        )

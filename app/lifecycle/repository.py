@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import PROJECT_ROOT
 from app.core.errors import ConfigurationError, NotFoundError
-from app.db.models import Client, WorkflowDefinition
+from app.db.models import CaseHold, Client, WorkflowDefinition
 from app.lifecycle.definition import WorkflowSpec, validate_definition
 from app.rules.repository import load_rule_set
 
@@ -132,8 +132,27 @@ async def sync_workflow_definitions(
         if key not in wanted:
             await _retire(session, existing)
             report.retired.append(f"{key}@v{existing.version}")
+    for _, spec in files:
+        await align_open_hold_restrictions(session, spec)
     await session.flush()
     return report
+
+
+async def align_open_hold_restrictions(session: AsyncSession, spec: WorkflowSpec) -> None:
+    """Active holds keep the restriction list copied when they opened. Append any capability
+    the current definition now restricts, so a hold opened before that change still blocks it.
+    """
+    for hold_type, hold in spec.holds.items():
+        rows = (
+            await session.scalars(
+                select(CaseHold).where(CaseHold.hold_type == hold_type, CaseHold.status == "active")
+            )
+        ).all()
+        for row in rows:
+            current = list(row.restricted_capabilities or [])
+            missing = [cap for cap in hold.restricts if cap not in current]
+            if missing:
+                row.restricted_capabilities = [*current, *missing]
 
 
 async def _retire(session: AsyncSession, row: WorkflowDefinition) -> None:

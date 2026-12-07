@@ -133,7 +133,7 @@ PLAYBOOK: dict[str, Any] = {
 
 def _real_holds() -> dict[str, Any]:
     real = yaml.safe_load(REAL_PLAYBOOK.read_text())["holds"]
-    holds = {name: {**hold, "on_open": None} for name, hold in real.items()}
+    holds = {name: {**hold, "on_open": None, "returns": False} for name, hold in real.items()}
     holds["bankruptcy"]["on_open"] = "end:routed"  # a routing hold, to interrupt the await
     return holds
 

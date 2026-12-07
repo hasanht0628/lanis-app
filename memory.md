@@ -332,6 +332,18 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   `rules/calendars.yaml` (federal only; no Ohio court calendar yet, O16). `case_deadlines` rows
   record rule + calendar versions, inputs and explanation (`make case-status` prints them). The
   case data builder's Reg F end date uses the same function.
+* **Disputes** (`app/services/disputes.py`, docs/disputes.md, D41-D51): side stage
+  `dispute_response` entered from the returning hold `dispute_pending`. Engine: a hold with
+  `returns: true` records `self._return_to` (the step to run next / the interrupted one); the
+  stage ends with the `return` transition (also a resume target); carried across continue-as-new
+  (`return_stage`, `return_step`). Only verified reports route (D44). Classification is pure
+  (`classify`); the L01 build stores `validation_end_date`; responses record `answers_event_id`
+  and their enclosures (id, version, sha256, who attached, when) on `document.generated`, and
+  `dispute_response.mailed` names the dispute. Approval `choices` (D45) are checked in
+  `record_decision` and stored on the task's `result_refs`; document steps may pick their
+  template at run time (`templates` + `template_from`, D46). `deliver_document` (provider
+  `delivery`) picks the channel from `documents.delivery` (mail only). P7 / P8 rules sign letters
+  as the firm with the short debt-collector statement (Yale, O29).
 * **Rule sync guard:** `sync_rules(..., retire_missing=)` is explicit. Only the complete set
   (`make load-rules`, every `rules/*.yaml`; test helpers via `read_rule_files`) passes True and
   retires rules missing from all files; a subset sync retires nothing. A sync that would leave a
@@ -420,8 +432,9 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   account_last_digits}`, `.chain_of_title`, `.previous_account_last_digits`; client settings
   `account_number_display {last_digits, mask}` and `account_type_labels`. Nothing writes the
   `extra_data` facts except the seed yet: the real YGC layout is open (O1), so NPF sample cases
-  are refused naming the fields. **Only L01 is buildable today** (`make case-data-coverage`).
-* **Not yet:** case data for the other 55 templates, e-signature (SignWell, planned).
+  are refused naming the fields. **Buildable today: L01, L02, L03, L04, L15, L18**
+  (`make case-data-coverage`; the dispute letters need the dispute and the attorney's choices).
+* **Not yet:** case data for the other 50 templates, e-signature (SignWell, planned).
 * **Content issues in the package** (not code): LVNV privacy notice is an `[Insert ...]`
   placeholder (L01 for LVNV is refused); "N.A.." double period wherever a sentence ends with a
   creditor name ending in "N.A." (11 previews show it).
@@ -502,6 +515,6 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   (Phase 6), Bedrock, stages 05 collection - 11, probate/estate handling, sending to counsel,
   mail sorting / ingestion, client/consumer memory layer (approved, schema change OK, timing
   open), Temporal codec server for the UI, non-owner DB role in production.
-* Open decisions for documents: `docs/case_data_decisions.md` (O1-O11).
+* Open decisions: `docs/case_data_decisions.md` (open table + "For Yale", up to O31).
 * Open owner questions: separate hold types for an old unverified dispute (test file: blocks suit
   only) vs a dispute received after the notice (map: stop collection).

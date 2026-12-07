@@ -1917,6 +1917,18 @@
       },
       "DecisionBody": {
         "properties": {
+          "choices": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choices"
+          },
           "decision": {
             "enum": [
               "approve",
@@ -2952,6 +2964,18 @@
       },
       "ReportEventBody": {
         "properties": {
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
           "event_type": {
             "maxLength": 100,
             "minLength": 1,

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show web web-install web-types web-check web-build demo approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
+.PHONY: help setup up down status logs api worker migrate seed load-rules load-agents load-workflows load-templates render-template case-data-coverage doc-approvals doc-show doc-attach doc-list web web-install web-types web-check web-build demo approvals decide intake eval-intake lifecycle case-status case-event release-hold resume smoke smoke-worker test test-live test-integration lint fmt psql reset-db reset-all
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -40,7 +40,7 @@ approvals: ## List pending approvals (dev tool; Phase 5 adds the authenticated A
 
 decide: ## Decide an approval, e.g. `make decide approval=<id> decision=approve reviewer=attorney@example.com notes="..."`
 	@test -n "$(approval)" -a -n "$(decision)" -a -n "$(reviewer)" || (echo 'usage: make decide approval=<id> decision=approve|reject|request_changes reviewer=<email> [notes="..."]' && exit 2)
-	uv run python scripts/approvals.py decide --approval "$(approval)" --decision "$(decision)" --reviewer "$(reviewer)" --notes "$(notes)"
+	uv run python scripts/approvals.py decide --approval "$(approval)" --decision "$(decision)" --reviewer "$(reviewer)" --notes "$(notes)" $(if $(choices),--choices '$(choices)',)
 
 doc-approvals: ## Documents waiting for approval (dev tool), then `make doc-show` / `make decide`
 	uv run python scripts/documents.py list
@@ -48,6 +48,14 @@ doc-approvals: ## Documents waiting for approval (dev tool), then `make doc-show
 doc-show: ## Write a document's PDF to .data/review/ to view it, e.g. `make doc-show document=<id> [by=attorney@example.com]`
 	@test -n "$(document)" || (echo 'usage: make doc-show document=<id> [by=<email>]' && exit 2)
 	uv run python scripts/documents.py show --document "$(document)" $(if $(by),--by "$(by)",)
+
+doc-attach: ## Attach an account document (PDF) to a case, e.g. `make doc-attach case=SYN-00002 file=agreement.pdf kind=agreement title="Cardmember agreement" by=reviewer@example.com`
+	@test -n "$(case)" -a -n "$(file)" -a -n "$(kind)" -a -n "$(title)" -a -n "$(by)" || (echo 'usage: make doc-attach case=<case> file=<pdf> kind=agreement|statement|bill_of_sale|chain_of_title|payment_history|other title="..." by=<email>' && exit 2)
+	uv run python scripts/documents.py attach --case "$(case)" --file "$(file)" --kind "$(kind)" --title "$(title)" --by "$(by)"
+
+doc-list: ## A case's documents (letters and account documents), e.g. `make doc-list case=SYN-00002`
+	@test -n "$(case)" || (echo 'usage: make doc-list case=<case>' && exit 2)
+	uv run python scripts/documents.py cases --case "$(case)"
 
 # ---------------------------------------------------------------- case lifecycle
 lifecycle: ## Start a case's lifecycle workflow (needs `make worker`), e.g. `make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]`
@@ -60,7 +68,7 @@ case-status: ## Where a case is in its lifecycle, e.g. `make case-status case=SY
 
 case-event: ## Report an event (may open a hold and/or end an await), e.g. `make case-event case=SYN-00002 event=dispute_received by=operator@example.com [note="..."] [occurred_on=2026-11-20]`
 	@test -n "$(case)" -a -n "$(event)" -a -n "$(by)" || (echo 'usage: make case-event case=<case> event=<event> by=<email> [note="..."] [occurred_on=YYYY-MM-DD]' && exit 2)
-	uv run python scripts/lifecycle.py event $(case) $(event) --by "$(by)" $(if $(note),--note "$(note)",) $(if $(occurred_on),--occurred-on "$(occurred_on)",)
+	uv run python scripts/lifecycle.py event $(case) $(event) --by "$(by)" $(if $(note),--note "$(note)",) $(if $(occurred_on),--occurred-on "$(occurred_on)",) $(if $(details),--details '$(details)',)
 
 release-hold: ## Release a hold, e.g. `make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com`
 	@test -n "$(case)" -a -n "$(hold)" -a -n "$(by)" || (echo 'usage: make release-hold case=<case> hold=<id> by=<email> [note="..."]' && exit 2)

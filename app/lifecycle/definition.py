@@ -34,10 +34,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.lifecycle.catalog import (
     CASE_END_STATUSES,
+    CHOICE_SPECS,
     DOCUMENT_RELEASE_OPERATIONS,
     ELAPSED,
     STEP_KINDS,
     SYSTEM_FAILURE,
+    TEMPLATES,
     outcomes_for,
 )
 
@@ -70,9 +72,14 @@ class Step(_Spec):
     agent: str | None = None
     approval_rule: str | None = None  # policy_rules key: approver roles + approval type
     template: str | None = None
-    document_step: str | None = (
-        None  # document_approval: the document step whose output it approves
-    )
+    # document step choosing its template at run time (D46): the allowed templates, and the
+    # earlier steps whose result names the choice (`choices.response` or `template`), first wins
+    templates: list[str] | None = None
+    template_from: list[str] | None = None
+    # approval step with structured choices (D45): the name of a choice spec in the catalog
+    choices: str | None = None
+    # document_approval: the document step whose output it approves
+    document_step: str | None = None
     action: str | None = None
     wait_rule: str | None = None  # policy_rules key: how long to wait, from which event
     deadline_rule: str | None = None  # await: how long, counted from which event, how
@@ -108,12 +115,38 @@ class HoldType(_Spec):
     restricts: list[str] = Field(min_length=1)
     release_roles: list[str] = Field(default_factory=list)  # empty: cannot be released
     on_open: str | None = None  # transition when the hold opens; None: carry on (`next`)
+    # True: the on_open stage is a side stage that ends with `return` - back to the step the
+    # hold interrupted, which runs again (D43). Only verified reports route the case (D44).
+    returns: bool = False
 
 
 class Ending(_Spec):
     title: str
     case_status: str
     closure_reason: str | None = None
+
+
+class DetailField(_Spec):
+    """One structured field of an event report (D-disputes: how it came in, what is disputed)."""
+
+    one_of: list[str] | None = None  # exactly one of these values
+    any_of: list[str] | None = None  # one or more of these values
+    text: bool = False  # free text
+    required: bool = False
+
+    def check(self, name: str, value: Any) -> str | None:
+        """A problem with a reported value, or None."""
+        if value in (None, "", []):
+            return f"{name} is required" if self.required else None
+        if self.one_of is not None and value not in self.one_of:
+            return f"{name} must be one of {self.one_of}"
+        if self.any_of is not None and (
+            not isinstance(value, list) or any(v not in self.any_of for v in value)
+        ):
+            return f"{name} must be a list of {self.any_of}"
+        if self.text and not isinstance(value, str):
+            return f"{name} must be text"
+        return None
 
 
 # Who may report an event when a stored definition does not say (decision D36).
@@ -128,6 +161,15 @@ class ExternalEvent(_Spec):
     reported_by: list[str] = Field(default_factory=lambda: list(DEFAULT_REPORTER_ROLES))
     needs_verification: bool = False  # agent / vendor reports resolve nothing until verified
     dated: bool = False  # the report must give occurred_on (required to resolve an await)
+    details: dict[str, DetailField] = Field(default_factory=dict)  # structured report fields
+
+    def detail_problems(self, values: dict[str, Any]) -> list[str]:
+        problems = [f"unknown detail {k!r}" for k in values if k not in self.details]
+        for name, spec in self.details.items():
+            problem = spec.check(name, values.get(name))
+            if problem:
+                problems.append(problem)
+        return problems
 
 
 class WorkflowSpec(_Spec):
@@ -174,7 +216,7 @@ class WorkflowSpec(_Spec):
 class Target:
     """A parsed transition."""
 
-    kind: Literal["step", "stage", "hold", "end", "escalate"]
+    kind: Literal["step", "stage", "hold", "end", "escalate", "return"]
     stage: str | None = None
     step: str | None = None
     name: str | None = None  # hold type / ending
@@ -193,6 +235,8 @@ def parse_transition(text: str, spec: WorkflowSpec, stage_key: str, step_id: str
         return Target("hold", stage=stage_key, step=step_id, name=hold.name, then=then.strip())
     if text == "escalate":
         return Target("escalate")
+    if text == "return":  # back to where a returning hold interrupted the case
+        return Target("return")
     if text == "next":
         if step_id is None:
             raise ValueError("`next` is not allowed here")
@@ -286,6 +330,22 @@ def validate_definition(
             if role not in VALID_ROLES:
                 problems.append(f"event {name}: unknown role {role!r} in reported_by")
 
+    returning = {
+        hold.on_open.removeprefix("stage:")
+        for hold in spec.holds.values()
+        if hold.returns and hold.on_open and hold.on_open.startswith("stage:")
+    }
+    for name, hold in spec.holds.items():
+        if hold.returns and not (hold.on_open or "").startswith("stage:"):
+            problems.append(f"hold {name}: returns needs on_open stage:<side stage>")
+    for stage in spec.stages:
+        for step in stage.steps:
+            for outcome, transition in step.outcomes.items():
+                if transition.strip() == "return" and stage.key not in returning:
+                    problems.append(
+                        f"{stage.key}/{step.id}: outcome {outcome}: `return` only ends a side "
+                        "stage that a returning hold routes to"
+                    )
     for name, hold in spec.holds.items():
         if hold.on_open is not None:
             if hold.on_open.strip() == "next" or hold.on_open.startswith(("step:", "hold:")):
@@ -314,13 +374,16 @@ _KIND_FIELD = {
     "integration": ("provider", "operation"),
     "agent": ("agent",),
     "approval": ("approval_rule",),
-    "document": ("template",),
+    "document": ("template",),  # or templates + template_from (D46), checked below
     "document_approval": ("document_step",),
     "action": ("action",),
     "wait": ("wait_rule",),
     "await": ("deadline_rule", "events"),
 }
-_ALL_KIND_FIELDS = {f for fields in _KIND_FIELD.values() for f in fields}
+_ALL_KIND_FIELDS = {f for fields in _KIND_FIELD.values() for f in fields} | {
+    "templates",
+    "template_from",
+}
 
 
 def _deadline_rule_problems(where: str, ref: str, rule: DeadlineRule) -> list[str]:
@@ -350,6 +413,10 @@ def _validate_step(
     problems: list[str] = []
     assert step.kind in STEP_KINDS
     wanted = set(_KIND_FIELD[step.kind])
+    if step.kind == "document" and step.templates is not None:
+        wanted = {"templates", "template_from"}  # chosen at run time instead of `template`
+    if step.choices is not None and step.kind != "approval":
+        problems.append(f"{where}: `choices` belongs on an approval step")
     for field_name in _ALL_KIND_FIELDS:
         present = getattr(step, field_name) is not None
         if field_name in wanted and not present:
@@ -371,8 +438,23 @@ def _validate_step(
         if ELAPSED in events or len(set(events)) != len(events):
             problems.append(f"{where}: events must be distinct and not named {ELAPSED!r}")
         possible: tuple[str, ...] | None = (*events, ELAPSED)
+    elif step.kind == "document" and step.templates is not None:
+        earlier = [s.id for s in stage.steps[: [s.id for s in stage.steps].index(step.id)]]
+        for key in step.templates:
+            if key not in TEMPLATES:
+                problems.append(f"{where}: unknown template {key!r}")
+        if not step.templates:
+            problems.append(f"{where}: `templates` is empty")
+        for source in step.template_from or []:
+            if source not in earlier:
+                problems.append(f"{where}: template_from {source!r} is not an earlier step")
+        if not step.template_from:
+            problems.append(f"{where}: `template_from` is empty")
+        possible = ("generated",)
     else:
         possible = outcomes_for(step.kind, step.ref)
+    if step.choices is not None and step.choices not in CHOICE_SPECS:
+        problems.append(f"{where}: unknown choices {step.choices!r}")
     if possible is None:
         return [f"{where}: unknown {step.kind} {step.ref!r}"]
     timed = step.kind in ("approval", "wait", "await")

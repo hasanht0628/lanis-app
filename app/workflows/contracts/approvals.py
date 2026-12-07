@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -22,6 +22,9 @@ class DecisionInput(BaseModel):
     reviewer_user_id: UUID
     decision: Decision
     notes: str | None = Field(default=None, max_length=4000)
+    # structured choices for an approval step that asks for them (D45), e.g. the dispute
+    # response letter and its enclosures; checked against the step when the decision is recorded
+    choices: dict[str, Any] | None = None
 
 
 class DecisionRecorded(BaseModel):
