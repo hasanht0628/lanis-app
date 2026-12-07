@@ -14,15 +14,15 @@ from app.db.session import Database
 from app.documents.library import read_library
 from app.documents.repository import sync_document_templates
 from app.lifecycle.repository import read_definition_files, sync_workflow_definitions
-from app.rules.repository import read_rule_file, sync_rules
-from tests.support.intake_fixtures import RULES_FILE
+from app.rules.repository import read_rule_files, sync_rules
+from tests.support.intake_fixtures import RULES_DIR
 
 ATTORNEY_EMAIL = "attorney@example.com"
 
 
 async def load_firm_config(db: Database, *, source: str = "test", templates: bool = True) -> None:
     async with db.session() as session:
-        await sync_rules(session, read_rule_file(RULES_FILE), source=source)
+        await sync_rules(session, read_rule_files(RULES_DIR), source=source, retire_missing=True)
         await session.commit()
     async with db.session() as session:
         await sync_workflow_definitions(session, read_definition_files())

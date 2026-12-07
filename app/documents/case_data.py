@@ -55,6 +55,7 @@ from app.db.session import Database
 from app.documents.fields import template_fields
 from app.documents.render import TemplateSet
 from app.documents.repository import client_document_settings, current_template_set
+from app.lifecycle.calendar import Calendar, CountingError, CountingRule, due_date
 from app.rules.repository import load_rule_set
 
 TIMEZONE_RULE = "documents.jurisdiction_timezone"
@@ -147,15 +148,6 @@ def name_text(value: str | None, what: str = "name") -> str:
     if not text:
         raise Missing(f"{what} is not stored")
     return text
-
-
-def add_business_days(start: date, days: int, holidays: set[date]) -> date:
-    current, counted = start, 0
-    while counted < days:
-        current += timedelta(days=1)
-        if current.weekday() < 5 and current not in holidays:
-            counted += 1
-    return current
 
 
 # ---------------------------------------------------------------- facts (database -> raw values)
@@ -320,6 +312,10 @@ async def load_case_facts(
         for key in RULE_KEYS
         if (rule := rule_set.get(key)) is not None
     }
+    for found in list(rules.values()):  # the holiday calendars those rules count with
+        calendar_key = found.parameters.get("calendar")
+        if calendar_key and (calendar_rule := rule_set.get(calendar_key)) is not None:
+            rules[calendar_key] = RuleFacts(calendar_rule.ref, calendar_rule.parameters)
     return CaseFacts(
         template_key=parts.template.key,
         template_state=parts.template.jurisdiction,
@@ -561,20 +557,57 @@ class _Context:
     # ---- validation period (D3)
     @cached_property
     def validation_end(self) -> date:
+        """Counted by the shared deadline math (app/lifecycle/calendar.py) from the letter date."""
         params = self.rule(PERIOD_END_RULE)
-        start = self.letter_date
-        lists = params.get("legal_public_holidays") or {}
-        holidays = {date.fromisoformat(d) for days in lists.values() for d in days}
-        received = add_business_days(start, int(params["assumed_receipt_business_days"]), holidays)
-        for year in range(start.year, received.year + 1):  # every year the window touches
-            if str(year) not in lists:
-                raise Missing(f"{PERIOD_END_RULE} has no legal public holiday list for {year}")
-        end = received + timedelta(
-            days=int(params["period_days"]) + int(params.get("extra_days", 0))
-        )
-        if params.get("roll_forward"):
-            raise Missing(f"{PERIOD_END_RULE}: roll_forward is not supported")
-        return end
+        if "count" not in params and "assumed_receipt_business_days" in params:
+            # Rule versions pinned by as_of still use the shape from before the shared calendar.
+            return _legacy_validation_end(self.letter_date, params)
+        try:
+            rule = CountingRule.from_parameters(PERIOD_END_RULE, params)
+            calendar = None
+            if rule.calendar:
+                found = self.facts.rules.get(rule.calendar)
+                if found is None:
+                    raise Missing(f"no calendar {rule.calendar} in force")
+                self.rules_used.add(found.ref)
+                calendar = Calendar.from_parameters(rule.calendar, found.ref, found.parameters)
+            return due_date(self.facts.as_of, rule, self.timezone, calendar).due_date
+        except CountingError as exc:
+            raise Missing(str(exc)) from None
+
+
+def _legacy_validation_end(letter: date, params: Mapping[str, Any]) -> date:
+    """The pre-calendar period end: letter date + N business days + the period, no roll-forward.
+
+    Holidays lived on the rule itself (`legal_public_holidays`), not in a named calendar.
+    """
+    lists = params.get("legal_public_holidays") or {}
+    if not isinstance(lists, dict):
+        raise Missing(f"{PERIOD_END_RULE}: legal_public_holidays must be a year map")
+    holidays: set[date] = set()
+    try:
+        for days in lists.values():
+            holidays.update(date.fromisoformat(str(raw)) for raw in days)
+        receipt_days = int(params["assumed_receipt_business_days"])
+        period = int(params["period_days"]) + int(params.get("extra_days", 0))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Missing(f"{PERIOD_END_RULE}: {exc}") from None
+    received = _add_business_days(letter, receipt_days, holidays)
+    for year in range(letter.year, received.year + 1):
+        if str(year) not in lists:
+            raise Missing(f"{PERIOD_END_RULE} has no legal public holiday list for {year}")
+    if params.get("roll_forward"):
+        raise Missing(f"{PERIOD_END_RULE}: roll_forward is not supported")
+    return received + timedelta(days=period)
+
+
+def _add_business_days(start: date, days: int, holidays: set[date]) -> date:
+    current, counted = start, 0
+    while counted < days:
+        current += timedelta(days=1)
+        if current.weekday() < 5 and current not in holidays:
+            counted += 1
+    return current
 
 
 def _iso_date(value: Any) -> date | None:

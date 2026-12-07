@@ -39,6 +39,16 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | D28 | Mail and file steps refuse any document that is not the latest approved version, whose stored bytes do not hash to its sha256, or whose approval is not pinned to that sha256 - in code, whatever the playbook says | owner, 2026-11-26 | |
 | D29 | Missing roles map to existing ones: supervisor and compliance manager -> attorney; the SCRA affiant is the named-person check (D22), not a role | owner, 2026-11-26 | |
 | D30 | Keep the client-specific templates (AMX01-02, BOA01-02, MID01-02): they carry wording those clients require | owner, 2026-11-26 | was O12 |
+| D31 | Deadlines are counted by date and take effect at the start of the due day (earliest-date rules) or run out at the end of it (deadlines), in the case's time zone. The 45-day pre-suit wait keeps its due date and now fires at local midnight of that day | owner, 2026-11-26 | docs/events_and_deadlines.md Q1 |
+| D32 | Only the federal legal-public-holiday calendar ships; counting in court days refuses to run until an Ohio court calendar (with its source) is supplied | owner, 2026-11-26 | Q2; open item O16 |
+| D33 | A dated event that happened on or before its deadline but is reported after the deadline elapsed escalates (no automatic re-route) | owner, 2026-11-26 | Q3 |
+| D34 | One await at a time per case; parallel clocks are piece 8's "background deadlines" | owner, 2026-11-26 | Q4 |
+| D35 | Agent / vendor reports of events that need verification are recorded as unverified and resolve nothing until piece 5 verifies them | owner, 2026-11-26 | Q5 |
+| D36 | Stored definitions without `reported_by` default to today's reporter roles (operator, reviewer, attorney, firm_admin) | owner, 2026-11-26 | Q6 |
+| D37 | A deadline is never left open: an interrupted `wait` / `await` cancels it | owner, 2026-11-26 | Q7 |
+| D38 | Events that resolve awaits are `dated`: the report gives `occurred_on`, stored as the case event's `occurred_at` (the report time stays in `recorded_at`) | owner, 2026-11-26 | Q8 |
+| D39 | Holiday calendars are versioned in `policy_rules` (`rules/calendars.yaml`, rule keys `calendar.*`), no new table | owner, 2026-11-26 | Q9 |
+| D40 | **An unverified report can make a case safer, never move it forward.** An unverified bankruptcy notice, death notice, dispute (any event with a hold) still opens its hold - a hold only stops actions, so a false one costs a delay, while a missed real one could mean contacting someone in bankruptcy. An unverified report never resolves an `await`, releases a hold or triggers a document | owner, 2026-11-26 | refines D35; the hold part is built now, verification itself is piece 5 |
 
 ## Open
 
@@ -58,3 +68,49 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | O13 | L11 template change: schedule of all future ACH payments (`plan.payments[]` in the case schema) + consumer signature block, and a "signed authorization received" wait before the first debit | attorney (wording) / owner | L11 |
 | O14 | Record who reviewed each DMDC report (e.g. a `scrub.reviewed` case event by user), so C05's named sign-off can be checked | owner | C05 |
 | O15 | Client settlement authority (per client: max discount / min percent, by balance band?) as firm rules, and where the offered amount is stored | owner / clients | L06, L07, AMX02 |
+| O16 | Ohio court calendar: start from R.C. 1.14 (Ohio legal holidays), then the closure lists of the courts the firm actually files in - only those courts, not all of Ohio. Yale to name the courts; each court's calendar is its own versioned `calendar.*` rule with its source | owner / Yale | counting in court days (litigation, piece 8) |
+| O17 | Confirm the approval class of all 56 templates (docs/document_approvals.md, D27), including the rows marked ⚑, the per-document choices in D21, D25 and D26, and the role mapping in D29 (supervisor and compliance manager -> attorney). The ⚑ pre-conditions (fresh SCRA before C04; amounts matching across C04, C05 and C06; the C13 confirmations; the second-dismissal warning on C11; client written authorization before a capias on C20) should become code checks | attorney | production use of any document other than L01 |
+| O18 | Confirm D12: a name that fills the client's whole name field is FLAGged as possibly cut off. This overrides the client's test case 003945353 (CSV says ACCEPT); decide whether to tell NPF | attorney / owner | NPF intake expectations |
+| O19 | C05 affiant standard (D22): is "reviewed the vendor's DMDC report" enough for the person who signs the affidavit, or must they run the search themselves? | attorney | C05 |
+| O20 | Intake footprint: `intake.footprint` only excludes FL, so NY / NJ consumers pass intake and are then refused at the notice (D7). Should the footprint be an allow list (Ohio only)? | attorney / owner | real placements outside Ohio |
+| O21 | Statute of limitations: the only state rule is `intake.sol.NY` (3 years) plus the client-calculation fallback; there is no Ohio rule. The Ohio periods by debt type and which date starts them | attorney | intake of real Ohio accounts |
+| O22 | Suit minimum: `intake.suit_minimum` is a placeholder ($250.00) | attorney / owner | intake of real accounts |
+| O23 | Timings from the 2023 lifecycle map: SCRA result no older than 30 days at the pre-demand review (`lifecycle.scrub.scra_max_age_pre_demand`) and 45 days from the mailed notice to the earliest suit date (`lifecycle.suit.earliest_after_notice`) | attorney | production use of the lifecycle |
+| O24 | Holds where the client's test file overrode the 2023 map: dispute blocks suit only (map: all collection), cease and desist blocks calls / texts / emails only, SCRA active duty blocks default judgment only, deceased goes to a person (map: close). Also: should a dispute received after the notice be a separate hold type that stops all collection? | attorney | production use of the lifecycle |
+| O25 | Litigation counting rules for piece 8 (docs/events_and_deadlines.md): the answer period (Civ.R. 12(A), 28 days after service), how days are counted (Civ.R. 6(A): day of the event excluded, a last day on a weekend or legal holiday rolls forward, short periods skip weekends and holidays), extra days for mail service (Civ.R. 6(D)). These sources were named from general knowledge and need checking against the current rules. Also confirm D31 (earliest dates take effect at the start of the day, deadlines run out at its end) and D33 (an event reported after its deadline escalates) | attorney | every litigation deadline |
+| O26 | Represented consumers: what the firm sends to the consumer's attorney instead of the consumer (an attorney copy of L01? which other letters?). Where counsel's details are stored is O8 | attorney | letters to represented consumers |
+
+## For Yale (attorney decisions, by when they are needed)
+
+Items marked attorney in the open table, plus the rules carrying `needs_attorney_confirmation:
+true`. Added 2026-11-26.
+
+**Before any real notice is mailed**
+- O5: confirm D1-D5 (itemization on the charge-off date, the client's reported figures, the
+  validation end date with no roll-forward, mailing on the letter date, Ohio time zone) and the
+  legal-public-holiday calendar (`calendar.us_federal_holidays`).
+- O2: how each client's account number is masked.
+- O23: the 30-day SCRA freshness and the 45-day wait before suit.
+- O24: the hold rules where the client's test file differs from the 2023 map.
+- O18: the cut-off-name rule that overrides NPF test case 003945353.
+
+**Before real accounts are taken in**
+- O20: footprint as an Ohio-only allow list.
+- O21: Ohio statute-of-limitations periods.
+- O22: the real suit minimum.
+
+**Before any other document is used**
+- O17: the approval class of every template (docs/document_approvals.md) and the ⚑ checks.
+- O19: the C05 affiant standard.
+- O26: what goes to a represented consumer's attorney.
+
+**Before litigation (piece 8)**
+- O25: answer period, day counting and mail days.
+- O16: the Ohio court holiday calendar (with the owner).
+- O4: account-type wording in court filings.
+
+**When those templates are built**
+- O10: firm rules P7-P20 (letter signer, mini-Miranda, settlement windows, hardship list,
+  litigation defaults, judgment interest, garnishment defaults).
+- O13: L11 wording (ACH schedule and consumer signature).
+- O3: fixing the manifest field lists (re-versions every template; no urgency).

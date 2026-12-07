@@ -73,7 +73,9 @@ async def sync_workflow_definitions(
     rule_keys = set(rules.rules)
     required_holds = {rule.hold for rule in rules.rules.values() if rule.hold}
     for source, spec in files:
-        problems = validate_definition(spec, rule_keys=rule_keys, required_holds=required_holds)
+        problems = validate_definition(
+            spec, rule_keys=rule_keys, required_holds=required_holds, rules=rules.rules
+        )
         if problems:
             raise InvalidDefinitionError(source, problems)
 

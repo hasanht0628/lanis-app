@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -145,6 +145,64 @@ class DeadlineInfo(BaseModel):
     deadline_id: UUID
     due_at: datetime
     rule_ref: str
+    due_date: date | None = None
+    explanation: list[str] = Field(default_factory=list)
+
+
+class AwaitInput(BaseModel):
+    """An await step: open its deadline and look for a matching event that already happened."""
+
+    case_id: UUID
+    task_id: UUID
+    rule_key: str
+    events: list[str]
+
+
+class SeenEvent(BaseModel):
+    event_id: UUID
+    event_type: str
+    occurred_on: date | None = None  # dated events: the day it happened
+
+
+class AwaitOpened(BaseModel):
+    deadline: DeadlineInfo
+    # Verified, and dated from start_on through the deadline's due date.
+    already: SeenEvent | None = None
+    start_on: date  # counting start's calendar day in the case time zone
+    # Events that already resolved an earlier run of this same deadline.
+    consumed: list[UUID] = Field(default_factory=list)
+
+
+class CloseDeadlineInput(BaseModel):
+    deadline_id: UUID
+    status: Literal["completed", "cancelled"]
+    reason: str  # elapsed | event | interrupted
+    event: SeenEvent | None = None
+
+
+class RecordEventInput(BaseModel):
+    """A reported event, written as a case event named after it (decision D38)."""
+
+    case_id: UUID
+    request_id: UUID  # idempotency key = the case event's id
+    event_type: str
+    title: str
+    reported_by_roles: list[str]
+    needs_verification: bool
+    dated: bool
+    source: Literal["person", "agent", "vendor"] = "person"
+    reported_by_user_id: UUID | None = None
+    source_reference: str | None = None
+    occurred_on: date | None = None
+    note: str | None = None
+
+
+class EventRecorded(BaseModel):
+    event_id: UUID
+    verified: bool
+    occurred_at: datetime
+    # D33: the event happened on or before an elapsed deadline that was waiting for it
+    late_for_deadline: str | None = None
 
 
 class RequestApprovalInput(BaseModel):
@@ -185,6 +243,8 @@ class OpenHoldInput(BaseModel):
     source_task_id: UUID | None = None
     event_type: str | None = None
     reported_by_user_id: UUID | None = None
+    # Roles the event itself allows. Empty: the fixed reporter list (step-opened holds).
+    reported_by_roles: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None, max_length=2000)
 
 
@@ -245,13 +305,18 @@ class RecordAgentFailureInput(BaseModel):
 
 class ReportEventInput(BaseModel):
     event_type: str
-    reported_by_user_id: UUID
+    reported_by_user_id: UUID | None = None  # required when source = person
     note: str | None = Field(default=None, max_length=2000)
+    occurred_on: date | None = None  # when it really happened (required for dated events)
+    source: Literal["person", "agent", "vendor"] = "person"
+    source_reference: str | None = Field(default=None, max_length=200)  # agent run / feed item
 
 
 class EventReported(BaseModel):
     event_type: str
-    hold: HoldRef
+    hold: HoldRef | None = None  # events without a hold open none
+    event_id: UUID | None = None
+    verified: bool = True
 
 
 class ReleaseHoldInput(BaseModel):

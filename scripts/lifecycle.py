@@ -3,6 +3,7 @@
   make lifecycle case=SYN-00002 [fake=lexisnexis=bankruptcy]   start (needs `make worker`)
   make case-status case=SYN-00002                                where is it, what happened
   make case-event case=SYN-00002 event=dispute_received by=operator@example.com [note="..."]
+      [occurred_on=YYYY-MM-DD]   (required for dated events; events may open no hold)
   make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com
   make resume case=SYN-00002 to=stage:pre_demand_review by=attorney@example.com
 Approvals: `make approvals` / `make decide ...` (same as for agent proposals).
@@ -17,6 +18,7 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Awaitable
+from datetime import date
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -31,6 +33,7 @@ from app.orchestration.client import connect_temporal
 from app.orchestration.starters import start_lifecycle
 from app.services import case_actions
 from app.services.approvals import user_id_for_email
+from app.services.deadlines import open_deadlines
 from app.workflows.case_lifecycle import CaseLifecycleWorkflow, lifecycle_workflow_id
 
 
@@ -128,6 +131,13 @@ async def show_status(db: Database, case: Case) -> None:
                 await session.scalars(select(Approval).where(Approval.case_id == case.id))
             ).all()
         }
+    deadlines = await open_deadlines(db, case.id)
+    if deadlines:
+        print("\nOPEN DEADLINES")
+        for d in deadlines:
+            print(f"  {d['id']}  {d['type']}  due {d['due_date']} ({d['timezone']})  {d['rule']}")
+            for line in d["explanation"]:
+                print(f"      {line}")
     if holds:
         print("\nACTIVE HOLDS")
         for hold in holds:
@@ -185,7 +195,12 @@ async def main(args: argparse.Namespace) -> int:
         if args.command == "event":
             return await send_update(
                 case_actions.report_event(
-                    client, case.id, event_type=args.event, user_id=by, note=args.note
+                    client,
+                    case.id,
+                    event_type=args.event,
+                    user_id=by,
+                    note=args.note,
+                    occurred_on=date.fromisoformat(args.occurred_on) if args.occurred_on else None,
                 )
             )
         if args.command == "release":
@@ -215,6 +230,7 @@ if __name__ == "__main__":
     event = sub.add_parser("event")
     event.add_argument("case")
     event.add_argument("event")
+    event.add_argument("--occurred-on", default=None, help="YYYY-MM-DD it happened (dated events)")
     release = sub.add_parser("release")
     release.add_argument("case")
     release.add_argument("hold")

@@ -111,6 +111,16 @@ def read_rule_file(path: Path) -> list[dict[str, Any]]:
     return rules
 
 
+def read_rule_files(directory: Path) -> list[dict[str, Any]]:
+    """Every rules file in a directory (rules/*.yaml), synced together: a rule missing from
+    every file is retired, so callers must always pass all of them."""
+    specs = [spec for path in sorted(directory.glob("*.yaml")) for spec in read_rule_file(path)]
+    keys = [spec["rule_key"] for spec in specs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"{directory}: the same rule_key appears in more than one rules file")
+    return specs
+
+
 ENFORCEMENT_TYPES = {"deny", "require_approval", "require_evidence", "deadline_check"}
 
 
@@ -133,10 +143,24 @@ class SyncReport:
     retired: list[str] = field(default_factory=list)
 
 
+class RuleSyncError(ValueError):
+    """A sync that would leave the rules in force inconsistent; nothing is changed."""
+
+
 async def sync_rules(
-    session: AsyncSession, specs: list[dict[str, Any]], *, source: str
+    session: AsyncSession,
+    specs: list[dict[str, Any]],
+    *,
+    source: str,
+    retire_missing: bool,
 ) -> SyncReport:
-    """Make approved rules match `specs` (new versions for changes). Caller commits."""
+    """Make approved rules match `specs` (new versions for changes). Caller commits.
+
+    `retire_missing=True` only when `specs` is the COMPLETE set (every rules file): rules missing
+    from it are retired. With False, rules not in `specs` are left as they are, so syncing a
+    subset can never switch anything off. Either way the sync is refused (RuleSyncError, nothing
+    changed) if a rule in force afterwards names a holiday calendar that would not be in force
+    (e.g. rules/calendars.yaml deleted or left out)."""
     report = SyncReport()
     current = {
         r.rule_key: r
@@ -149,6 +173,19 @@ async def sync_rules(
         ).all()
     }
     wanted = {spec["rule_key"]: spec for spec in specs}
+    after = {key: spec["parameters"] for key, spec in wanted.items()}
+    if not retire_missing:
+        after |= {key: rule.parameters for key, rule in current.items() if key not in wanted}
+    missing = sorted(
+        f"{key} -> {params['calendar']}"
+        for key, params in after.items()
+        if params.get("calendar") and params["calendar"] not in after
+    )
+    if missing:
+        raise RuleSyncError(
+            "Refusing to sync: these rules would name a calendar that is not in force: "
+            + ", ".join(missing)
+        )
 
     for key, spec in wanted.items():
         desired = {
@@ -183,7 +220,7 @@ async def sync_rules(
         report.created.append(f"{key}@v{version} ({source})")
 
     for key, existing in current.items():
-        if key not in wanted:
+        if retire_missing and key not in wanted:
             await _retire(session, existing)
             report.retired.append(f"{key}@v{existing.version}")
     await session.flush()

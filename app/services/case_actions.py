@@ -9,6 +9,7 @@ so the API cannot bypass the rules the CLI follows.
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -29,9 +30,17 @@ PROGRESS_TIMEOUT_SECONDS = 3.0
 
 
 async def report_event(
-    client: Client, case_id: UUID, *, event_type: str, user_id: UUID, note: str | None
+    client: Client,
+    case_id: UUID,
+    *,
+    event_type: str,
+    user_id: UUID,
+    note: str | None,
+    occurred_on: date | None = None,  # dated events: the day it really happened
 ) -> Any:
-    payload = ReportEventInput(event_type=event_type, reported_by_user_id=user_id, note=note)
+    payload = ReportEventInput(
+        event_type=event_type, reported_by_user_id=user_id, note=note, occurred_on=occurred_on
+    )
     return await _update(client, case_id, "report_event", payload)
 
 

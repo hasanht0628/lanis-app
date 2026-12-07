@@ -8,15 +8,26 @@ from temporalio import activity
 
 from app.core.config import Settings
 from app.db.session import Database
-from app.services import approvals, document_approvals, lifecycle, lifecycle_steps
+from app.services import (
+    approvals,
+    deadlines,
+    document_approvals,
+    events,
+    lifecycle,
+    lifecycle_steps,
+)
 from app.workflows.contracts.approvals import DecisionInput, DecisionRecorded
 from app.workflows.contracts.lifecycle import (
+    AwaitInput,
+    AwaitOpened,
     BeginStepInput,
+    CloseDeadlineInput,
     DeadlineInfo,
     DeadlineInput,
     DocumentApprovalInput,
     DocumentApprovalRequest,
     EscalateInput,
+    EventRecorded,
     FinishPlanInput,
     FinishStepInput,
     GateInput,
@@ -29,6 +40,7 @@ from app.workflows.contracts.lifecycle import (
     PreparedAgent,
     RecordAgentFailureInput,
     RecordAgentResultInput,
+    RecordEventInput,
     RecordResumeInput,
     ReleaseHoldRequest,
     RequestApprovalInput,
@@ -98,6 +110,18 @@ class LifecycleActivities:
     async def request_approval(self, params: RequestApprovalInput) -> UUID:
         return await lifecycle.request_approval(self._db, params)
 
+    @activity.defn(name="lifecycle.open_await")
+    async def open_await(self, params: AwaitInput) -> AwaitOpened:
+        return await deadlines.open_await(self._db, params)
+
+    @activity.defn(name="lifecycle.close_deadline")
+    async def close_deadline(self, params: CloseDeadlineInput) -> None:
+        await deadlines.close_deadline(self._db, params)
+
+    @activity.defn(name="lifecycle.record_event")
+    async def record_event(self, params: RecordEventInput) -> EventRecorded:
+        return await events.record_event(self._db, params)
+
     @activity.defn(name="lifecycle.request_document_approval")
     async def request_document_approval(
         self, params: DocumentApprovalInput
@@ -161,6 +185,9 @@ class LifecycleActivities:
             self.call_integration,
             self.generate_document,
             self.request_document_approval,
+            self.open_await,
+            self.close_deadline,
+            self.record_event,
             self.run_action,
             self.open_deadline,
             self.complete_deadline,

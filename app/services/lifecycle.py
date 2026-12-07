@@ -418,7 +418,10 @@ async def open_hold(db: Database, params: OpenHoldInput) -> HoldRef:
             assert hold is not None
             return HoldRef(id=hold.id, hold_type=hold.hold_type)
         if params.reported_by_user_id is not None:
-            await _require_user(session, params.reported_by_user_id, REPORTER_ROLES, "Report")
+            # The event definition already says who may report it. Checking a second, shorter
+            # list here rejected reporters record_event had just accepted (e.g. client_viewer).
+            roles = set(params.reported_by_roles) or REPORTER_ROLES
+            await _require_user(session, params.reported_by_user_id, roles, "Report")
         event = _event(
             params.case_id,
             "hold.opened",

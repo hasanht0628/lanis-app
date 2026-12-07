@@ -16,7 +16,6 @@ from uuid import UUID
 
 import structlog
 from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -26,7 +25,6 @@ from app.db.models import (
     AgentTask,
     Approval,
     Case,
-    CaseDeadline,
     CaseEvent,
     CaseHold,
     Communication,
@@ -42,6 +40,7 @@ from app.documents.case_data import build_case_data, case_timezone, local_date
 from app.integrations import adapter_for
 from app.lifecycle.catalog import CHECKS, DOCUMENT_RELEASE_OPERATIONS, INTEGRATIONS, TEMPLATES
 from app.rules.repository import load_rule_set
+from app.services import deadlines
 from app.services.document_approvals import (
     APPROVED_ONCE,
     approval_class,
@@ -549,61 +548,9 @@ async def run_action(db: Database, params: StepInput) -> StepResult:
 
 
 async def open_deadline(db: Database, params: DeadlineInput) -> DeadlineInfo:
-    """A deadline from a firm rule: `days` after the latest `from_event` of the case."""
-    async with db.session() as session:
-        rule = (await load_rule_set(session)).get(params.rule_key)
-        if rule is None or rule.enforcement_type != "deadline_check":
-            raise ConfigurationError(f"No deadline rule {params.rule_key!r} in force")
-        from_event = rule.parameters["from_event"]
-        deadline_type = rule.parameters.get("deadline_type") or params.rule_key
-        source = await session.scalar(
-            select(CaseEvent)
-            .where(CaseEvent.case_id == params.case_id, CaseEvent.event_type == from_event)
-            .order_by(CaseEvent.occurred_at.desc())
-            .limit(1)
-        )
-        if source is None:
-            raise PermanentBusinessError(f"No {from_event} event to count {rule.ref} from")
-        existing = await session.scalar(
-            select(CaseDeadline).where(
-                CaseDeadline.case_id == params.case_id,
-                CaseDeadline.source_event_id == source.id,
-                CaseDeadline.deadline_type == deadline_type,
-            )
-        )
-        if existing is None:
-            due = source.occurred_at + timedelta(days=int(rule.parameters["days"]))
-            result = await session.execute(
-                insert(CaseDeadline)
-                .values(
-                    case_id=params.case_id,
-                    deadline_type=deadline_type,
-                    due_at=due,
-                    # Calendar-day count in UTC; court/business-day calendars are not modelled yet.
-                    jurisdiction_timezone="UTC",
-                    source_event_id=source.id,
-                    approved_rule_ref=rule.ref,
-                    calculation_inputs={
-                        "from_event": from_event,
-                        "from_at": source.occurred_at.isoformat(),
-                        "days": rule.parameters["days"],
-                        "task_id": str(params.task_id),
-                    },
-                )
-                .returning(CaseDeadline.id, CaseDeadline.due_at)
-            )
-            deadline_id, due_at = result.one()
-            await session.commit()
-        else:
-            deadline_id, due_at = existing.id, existing.due_at
-    return DeadlineInfo(deadline_id=deadline_id, due_at=due_at, rule_ref=rule.ref)
+    """A `wait` step's deadline, counted by the shared deadline math (app/services/deadlines.py)."""
+    return await deadlines.open_deadline(db, params)
 
 
 async def complete_deadline(db: Database, deadline_id: UUID) -> None:
-    async with db.session() as session:
-        await session.execute(
-            update(CaseDeadline)
-            .where(CaseDeadline.id == deadline_id, CaseDeadline.status == "open")
-            .values(status="completed", completed_at=func.now())
-        )
-        await session.commit()
+    await deadlines.complete_deadline(db, deadline_id)

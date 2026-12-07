@@ -58,9 +58,9 @@ case-status: ## Where a case is in its lifecycle, e.g. `make case-status case=SY
 	@test -n "$(case)" || (echo "usage: make case-status case=SYN-00002" && exit 2)
 	uv run python scripts/lifecycle.py status $(case)
 
-case-event: ## Report an event (opens a hold), e.g. `make case-event case=SYN-00002 event=dispute_received by=operator@example.com note="..."`
-	@test -n "$(case)" -a -n "$(event)" -a -n "$(by)" || (echo 'usage: make case-event case=<case> event=<event> by=<email> [note="..."]' && exit 2)
-	uv run python scripts/lifecycle.py event $(case) $(event) --by "$(by)" $(if $(note),--note "$(note)",)
+case-event: ## Report an event (may open a hold and/or end an await), e.g. `make case-event case=SYN-00002 event=dispute_received by=operator@example.com [note="..."] [occurred_on=2026-11-20]`
+	@test -n "$(case)" -a -n "$(event)" -a -n "$(by)" || (echo 'usage: make case-event case=<case> event=<event> by=<email> [note="..."] [occurred_on=YYYY-MM-DD]' && exit 2)
+	uv run python scripts/lifecycle.py event $(case) $(event) --by "$(by)" $(if $(note),--note "$(note)",) $(if $(occurred_on),--occurred-on "$(occurred_on)",)
 
 release-hold: ## Release a hold, e.g. `make release-hold case=SYN-00002 hold=<hold id> by=attorney@example.com`
 	@test -n "$(case)" -a -n "$(hold)" -a -n "$(by)" || (echo 'usage: make release-hold case=<case> hold=<id> by=<email> [note="..."]' && exit 2)

@@ -107,7 +107,11 @@ STEP_KINDS: tuple[str, ...] = (
     "document_approval",
     "action",
     "wait",
+    "await",
 )
+
+# Outcome of a wait / await whose deadline ran out. An await's other outcomes are its own events.
+ELAPSED = "elapsed"
 
 CASE_END_STATUSES: tuple[str, ...] = ("active", "paused", "closed")
 
@@ -129,7 +133,9 @@ def outcomes_for(kind: str, ref: str | tuple[str, str] | None) -> tuple[str, ...
     elif kind == "document_approval":
         return DOCUMENT_APPROVAL_OUTCOMES if ref else None
     elif kind == "wait":
-        return ("elapsed",)
+        return (ELAPSED,)
+    elif kind == "await":
+        return None  # its outcomes are the step's own events + elapsed (definition.py)
     else:
         return None
     return block.outcomes if block else None

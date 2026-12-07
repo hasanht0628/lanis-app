@@ -371,3 +371,23 @@ async def test_agent_stats_count_runs_approval_rates_review_time_and_interventio
     other = (await http.get("/api/v1/stats/agents?workflow_version=99", headers=reviewer)).json()
     assert other["approvals"] == [] and other["steps"] == []
     await env["client"].get_workflow_handle(f"lifecycle-{case}").terminate("test done")
+
+
+async def test_a_dated_event_report_keeps_occurred_on(env: dict[str, Any]) -> None:
+    http = env["http"]
+    operator = await sign_in(env, "operator@example.com")
+    case = await start(env, "SYN-00002")
+    await until(env, operator, case, lambda p: p["state"] in ("running", "awaiting_approval"))
+    response = await http.post(
+        f"/api/v1/cases/{case}/events",
+        headers=operator,
+        json={"event_type": "dispute_received", "occurred_on": "2026-11-20", "note": "by phone"},
+    )
+    assert response.status_code == 202, response.text
+    [row] = await fetch(
+        env,
+        "SELECT payload FROM case_events WHERE case_id = $1 AND event_type = 'dispute_received'",
+        case,
+    )
+    assert json.loads(row["payload"])["occurred_on"] == "2026-11-20"
+    await env["client"].get_workflow_handle(f"lifecycle-{case}").terminate("test done")
