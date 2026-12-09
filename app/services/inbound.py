@@ -60,19 +60,25 @@ from app.db.models import (
     IngestionSource,
     Lawsuit,
     User,
+    WorkflowDefinition,
 )
 from app.db.models import (
     Client as ClientRow,
 )
 from app.db.session import Database
 from app.inbound.contracts import InboundExtraction
-from app.inbound.extraction import UNREADABLE, CheckedExtraction, check_extraction
-from app.inbound.matching import CaseKey, match_case
+from app.inbound.extraction import UNREADABLE, CheckedExtraction, check_extraction, text_pages
+from app.inbound.matching import CaseKey, compact, match_case, reference_keys
 from app.inbound.proposal import Proposal, build_proposal
 from app.inbound.types import DOCUMENT_TYPES, SOURCES, events_for
 from app.lifecycle.calendar import Calendar, CountingRule, due_date
 from app.lifecycle.definition import WorkflowSpec
-from app.lifecycle.repository import definition_by_id, definition_in_force, workflow_key_for
+from app.lifecycle.repository import (
+    DEFAULT_WORKFLOW_KEY,
+    definition_by_id,
+    definition_in_force,
+    workflow_key_for,
+)
 from app.rules.repository import RuleSet, load_rule_set
 from app.services import events as event_service
 from app.services import lifecycle as lifecycle_service
@@ -100,7 +106,7 @@ MEDIA_RULE = "litigation.readiness.media"
 TASK_TITLE = "Verify inbound document"
 URGENT = " (URGENT: protective, no case found)"
 DECIDED = ("verified", "corrected", "rejected", "filed_as_media")
-MIN_TEXT_CHARS = 20  # a page with less is treated as no text layer (a scan: out of scope)
+# A proposal with nothing to report (unreadable, no event) is decided by these roles.
 MEDIA_ROLES = {"reviewer", "attorney", "firm_admin"}
 UPDATE_TIMEOUT = timedelta(seconds=60)  # a lifecycle with no worker: fail and retry, not hang
 DOCUMENT_TYPE_FOR_GROUP = {"consumer": "inbound_correspondence", "court": "court_notice"}
@@ -117,6 +123,7 @@ def workflow_id(item_id: UUID) -> str:
 class Ingested:
     item_id: UUID
     created: bool
+    status: str
 
 
 async def ingest(
@@ -151,7 +158,7 @@ async def ingest(
             )
         )
         if existing is not None:
-            return Ingested(existing.id, False)
+            return Ingested(existing.id, False, existing.status)
         storage_key, stored_sha = await object_store(settings).put_bytes("inbound", data)
         assert stored_sha == sha256
         item = IngestionItem(
@@ -171,7 +178,7 @@ async def ingest(
         session.add(item)
         await session.commit()
     log.info("inbound.ingested", item_id=str(item.id), source=source)
-    return Ingested(item.id, True)
+    return Ingested(item.id, True, item.status)
 
 
 async def _item(session: AsyncSession, item_id: UUID, *, lock: bool = False) -> IngestionItem:
@@ -208,7 +215,8 @@ async def extract_text(db: Database, settings: Settings, item_id: UUID) -> bool:
         if (item.metadata_ or {}).get("text"):
             return bool(item.metadata_["text"]["readable"])
         pages = pdf_pages(await object_store(settings).get_bytes(item.raw_storage_key))
-        readable = bool(pages) and all(len(p) >= MIN_TEXT_CHARS for p in pages)
+        # One blank page does not hide the rest: readable when any page has a text layer.
+        readable = bool(text_pages(pages))
         key, text_sha = await object_store(settings).put_text("inbound-text", json.dumps(pages))
         text = {
             "key": key,
@@ -291,7 +299,7 @@ async def case_keys(session: AsyncSession, identifiers: list[dict[str, Any]]) ->
     numbers = [i["value"] for i in identifiers if i["kind"] in ("account_number", "our_reference")]
     tails = {digits(n)[-4:] for n in numbers if len(digits(n)) >= 4}
     lasts = {p[1] for i in identifiers if i["kind"] == "name" and (p := name_parts(i["value"]))}
-    refs = {str(i["value"]).strip().upper() for i in identifiers if i["kind"] != "name"}
+    refs = reference_keys(identifiers)
     rows = (
         await session.execute(
             select(Case, Account, Consumer)
@@ -313,7 +321,7 @@ async def case_keys(session: AsyncSession, identifiers: list[dict[str, Any]]) ->
         accounts = tuple(a for a in (account.external_account_id, original) if a)
         name = name_parts(consumer.legal_name)
         relevant = (
-            case.case_number.upper() in refs
+            compact(case.case_number) in refs
             or case.id in lawsuits
             or any(digits(a)[-4:] in tails for a in accounts)
             or (name is not None and name[1] in lasts)
@@ -556,6 +564,46 @@ async def case_spec(session: AsyncSession, case_id: UUID) -> WorkflowSpec:
     return WorkflowSpec.model_validate(row.definition)
 
 
+async def _spec_for_decision(
+    session: AsyncSession, case_id: UUID | None, proposal: dict[str, Any]
+) -> WorkflowSpec:
+    """The playbook whose `reported_by` roles gate this decision. A matched case uses its own;
+    otherwise a candidate's; an unmatched item with no candidate uses the definition in force."""
+    if case_id is not None:
+        return await case_spec(session, case_id)
+    for raw in proposal.get("candidate_case_ids") or []:
+        return await case_spec(session, UUID(raw))
+    row = await session.scalar(
+        select(WorkflowDefinition)
+        .where(
+            WorkflowDefinition.workflow_key == DEFAULT_WORKFLOW_KEY,
+            WorkflowDefinition.status == "approved",
+        )
+        .order_by(WorkflowDefinition.version.desc())
+        .limit(1)
+    )
+    if row is None:
+        raise ConfigurationError(f"No workflow definition {DEFAULT_WORKFLOW_KEY!r} in force")
+    return WorkflowSpec.model_validate(row.definition)
+
+
+def _require_event_roles(
+    roles: set[str], spec: WorkflowSpec, events: list[dict[str, Any]], *, verb: str
+) -> None:
+    """The person must hold a role that could report each event. With no event (an unreadable
+    document), the review roles decide."""
+    if not events:
+        if not roles & MEDIA_ROLES:
+            raise PermissionDeniedError(
+                f"A proposal with nothing to report may be {verb} by {sorted(MEDIA_ROLES)}"
+            )
+        return
+    for event in events:
+        allowed = set(spec.events[event["event_type"]].reported_by)
+        if not roles & allowed:
+            raise PermissionDeniedError(f"{event['event_type']} may be {verb} by {sorted(allowed)}")
+
+
 async def _report(
     db: Database,
     client: Client,
@@ -647,26 +695,37 @@ async def report_protective(db: Database, client: Client, item_id: UUID) -> list
                         CaseEvent.payload["source_reference"].astext == f"inbound:{item_id}",
                     )
                 )
-            if already is not None:
-                hold = await _hold_of(db, UUID(case_id), already)
-                result = {"event_id": str(already), "hold_id": hold, "via": "recovered"}
-            else:
-                result = await _report(
-                    db,
-                    client,
-                    UUID(case_id),
-                    ReportEventInput(
-                        event_type=event["event_type"],
-                        source="agent",
-                        source_reference=f"inbound:{item_id}",
-                        occurred_on=date.fromisoformat(event["occurred_on"])
-                        if event["occurred_on"]
-                        else received_on,
-                        details=event["details"],
-                        note=f"proposed from inbound document {item_id}",
-                    ),
-                )
+            try:
+                if already is not None:
+                    hold = await _hold_of(db, UUID(case_id), already)
+                    # The event committed and the hold did not (the worker died between them).
+                    if hold is None:
+                        hold = await _open_event_hold(
+                            db, UUID(case_id), already, event["event_type"]
+                        )
+                    result = {"event_id": str(already), "hold_id": hold, "via": "recovered"}
+                else:
+                    result = await _report(
+                        db,
+                        client,
+                        UUID(case_id),
+                        ReportEventInput(
+                            event_type=event["event_type"],
+                            source="agent",
+                            source_reference=f"inbound:{item_id}",
+                            occurred_on=date.fromisoformat(event["occurred_on"])
+                            if event["occurred_on"]
+                            else received_on,
+                            details=event["details"],
+                            note=f"proposed from inbound document {item_id}",
+                        ),
+                    )
+            except PermanentBusinessError as exc:
+                # One refused report (no lawsuit, a future date) must not fail the document.
+                # Record it and keep going, so the item still reaches a person.
+                result = {"event_id": None, "hold_id": None, "error": str(exc)}
             reports.append({"case_id": case_id, "event_type": event["event_type"], **result})
+            done.add((case_id, event["event_type"]))
             async with db.session() as session:
                 await _set(session, await _item(session, item_id), metadata={"reports": reports})
                 await session.commit()
@@ -679,6 +738,53 @@ async def _hold_of(db: Database, case_id: UUID, event_id: UUID) -> str | None:
     async with db.session() as session:
         hold = await lifecycle_service.proposal_hold(session, case_id, event_id)
         return str(hold.id) if hold else None
+
+
+async def _open_event_hold(
+    db: Database, case_id: UUID, event_id: UUID, event_type: str
+) -> str | None:
+    """The protective event is already recorded and its hold is not. Open that hold now."""
+    async with db.session() as session:
+        spec = await case_spec(session, case_id)
+    definition = spec.events[event_type]
+    if definition.hold is None:
+        return None
+    hold_spec = spec.holds[definition.hold]
+    hold = await lifecycle_service.open_hold(
+        db,
+        OpenHoldInput(
+            case_id=case_id,
+            request_id=uuid4(),
+            hold_type=definition.hold,
+            title=hold_spec.title,
+            restricts=list(hold_spec.restricts),
+            source="event",
+            event_type=event_type,
+            note="(unverified agent report)",
+            reported_event_id=event_id,
+        ),
+    )
+    return str(hold.id)
+
+
+async def _person_event(
+    db: Database, case_id: UUID, event_type: str, item_id: UUID
+) -> tuple[UUID, dict[str, Any]] | None:
+    """A person already reported this event for this document (a retried confirm)."""
+    async with db.session() as session:
+        row = await session.scalar(
+            select(CaseEvent)
+            .where(
+                CaseEvent.case_id == case_id,
+                CaseEvent.event_type == event_type,
+                CaseEvent.payload["source"].astext == "person",
+                CaseEvent.payload["source_reference"].astext == f"inbound:{item_id}",
+            )
+            .limit(1)
+        )
+        if row is None:
+            return None
+        return row.id, dict(row.payload or {})
 
 
 # ---------------------------------------------------------------- escalation
@@ -765,37 +871,48 @@ async def decide(db: Database, settings: Settings, client: Client, item_id: UUID
         roles = set(person.roles)
         async with db.session() as session:
             spec = await case_spec(session, case_id)
-        for event in final:
-            allowed = set(spec.events[event["event_type"]].reported_by)
-            if not roles & allowed:
-                raise PermissionDeniedError(
-                    f"{event['event_type']} may be confirmed by {sorted(allowed)}"
-                )
+        _require_event_roles(roles, spec, final, verb="confirmed")
         for event in final:
             proposed = next(
                 (r for r in reports
                  if r["case_id"] == str(case_id) and r["event_type"] == event["event_type"]),
                 None,
             )  # fmt: skip
-            result = await _report(
-                db,
-                client,
-                case_id,
-                ReportEventInput(
-                    event_type=event["event_type"],
-                    source="person",
-                    reported_by_user_id=decision.user_id,
-                    source_reference=f"inbound:{item_id}",
-                    occurred_on=date.fromisoformat(event["occurred_on"])
-                    if event["occurred_on"]
-                    else None,
-                    details=event["details"],
-                    note=f"confirmed from inbound document {item_id}",
-                    confirms_event_id=UUID(proposed["event_id"])
-                    if proposed and proposed.get("event_id")
-                    else None,
-                ),
-            )
+            # A retried confirm already recorded this event. Report it again and the case
+            # is routed twice. A later attempt with different details does not overwrite it.
+            existing = await _person_event(db, case_id, event["event_type"], item_id)
+            if existing is not None:
+                event_id, payload = existing
+                hold = await _hold_of(db, case_id, event_id)
+                confirms = payload.get("confirms_event_id")
+                if hold is None and confirms:
+                    hold = await _hold_of(db, case_id, UUID(str(confirms)))
+                result = {
+                    "event_id": str(event_id),
+                    "hold_id": hold,
+                    "verified": payload.get("verified"),
+                    "via": "recovered",
+                }
+            else:
+                result = await _report(
+                    db,
+                    client,
+                    case_id,
+                    ReportEventInput(
+                        event_type=event["event_type"],
+                        source="person",
+                        reported_by_user_id=decision.user_id,
+                        source_reference=f"inbound:{item_id}",
+                        occurred_on=date.fromisoformat(event["occurred_on"])
+                        if event["occurred_on"]
+                        else None,
+                        details=event["details"],
+                        note=f"confirmed from inbound document {item_id}",
+                        confirms_event_id=UUID(proposed["event_id"])
+                        if proposed and proposed.get("event_id")
+                        else None,
+                    ),
+                )
             reported.append({"case_id": str(case_id), **event, **result})
             keep.add((str(case_id), event["event_type"]))
         confirmed = {"case_id": str(case_id), "events": final}
@@ -805,6 +922,14 @@ async def decide(db: Database, settings: Settings, client: Client, item_id: UUID
             raise ConflictError("No case: give case=<case number> to file it as account media")
         if not set(person.roles) & MEDIA_ROLES:
             raise PermissionDeniedError(f"Filing account media needs one of {sorted(MEDIA_ROLES)}")
+        if proposal.get("protective"):
+            # Filing it as media also releases the protective holds, so it takes the same
+            # roles as rejecting the proposal.
+            async with db.session() as session:
+                spec = await _spec_for_decision(session, case_id, proposal)
+            _require_event_roles(
+                set(person.roles), spec, list(proposal.get("events") or []), verb="rejected"
+            )
         kind = decision.kind or proposal.get("media_kind") or "other"
         if kind not in MEDIA_KINDS:
             raise ConflictError(f"kind must be one of {list(MEDIA_KINDS)}")
@@ -819,7 +944,13 @@ async def decide(db: Database, settings: Settings, client: Client, item_id: UUID
         )  # fmt: skip
         confirmed = {"case_id": str(case_id), "document_id": str(made.document_id), "kind": kind}
         confirmed["media_missing_released"] = await _release_media_missing(
-            db, client, case_id, decision.user_id
+            db, client, case_id, decision.user_id, item_id
+        )
+    elif decision.action == "reject":
+        async with db.session() as session:
+            spec = await _spec_for_decision(session, case_id, proposal)
+        _require_event_roles(
+            set(person.roles), spec, list(proposal.get("events") or []), verb="rejected"
         )
     # Holds this proposal opened that the decision does not keep: released as roles allow.
     released, pending = [], []
@@ -913,6 +1044,11 @@ def _final_events(
         **fields,
         **({"channel": item.metadata_["channel"]} if item.metadata_.get("channel") else {}),
     }
+    # The court case number is an identifier, not a field. A correction must not drop it.
+    for ident in extraction.get("identifiers") or []:
+        if ident.get("kind") == "court_case_number" and ident.get("value"):
+            values.setdefault("court_case_number", ident["value"])
+            break
     by_type = {e["event_type"]: e for e in proposal.get("events") or []}
     planned = list(events_for(doc_type, fields).events)
     signals = [e for e in proposal.get("events") or [] if e["origin"] == "signal"]
@@ -990,7 +1126,9 @@ async def _release(
         return "pending"
 
 
-async def _release_media_missing(db: Database, client: Client, case_id: UUID, user_id: UUID) -> int:
+async def _release_media_missing(
+    db: Database, client: Client, case_id: UUID, user_id: UUID, item_id: UUID
+) -> int:
     """Release media_missing once the case's account documents meet the media rule."""
     async with db.session() as session:
         rule = (await load_rule_set(session)).get(MEDIA_RULE)
@@ -1027,7 +1165,7 @@ async def _release_media_missing(db: Database, client: Client, case_id: UUID, us
         return 0
     released = 0
     for hold_id in holds:
-        released += await _release(db, client, case_id, hold_id, user_id, case_id) == "released"
+        released += await _release(db, client, case_id, hold_id, user_id, item_id) == "released"
     return released
 
 

@@ -343,6 +343,51 @@ async def test_account_media_is_filed_by_a_person(env: dict[str, Any]) -> None:
     assert (doc["source_type"], doc["status"]) == ("upload:bill_of_sale", "final")
 
 
+async def test_a_blank_page_does_not_hide_the_letter(env: dict[str, Any]) -> None:
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    reader = PdfReader(io.BytesIO((FIXTURES / "consumer/dispute_01.pdf").read_bytes()))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.add_blank_page()
+    out = io.BytesIO()
+    writer.write(out)
+    done = await inbound.ingest(
+        env["db"], env["settings"], data=out.getvalue(), source="mail", received_on=date.today()
+    )
+    handle = await env["client"].start_workflow(
+        InboundDocumentWorkflow.run, InboundInput(item_id=done.item_id),
+        id=inbound_workflow_id(done.item_id), task_queue=env["task_queue"],
+    )  # fmt: skip
+    await until_inbound(handle, lambda p: p.state == "waiting")
+    row = await item_row(env, done.item_id)
+    assert row["classification"] == "dispute_or_validation_request"
+    assert row["status"] == "proposed"
+    await handle.terminate("test done")
+
+
+async def test_a_refused_protective_report_still_reaches_a_person(env: dict[str, Any]) -> None:
+    data = (FIXTURES / "consumer/dispute_01.pdf").read_bytes() + b"\n% a later copy"
+    done = await inbound.ingest(
+        env["db"], env["settings"], data=data, source="mail",
+        received_on=date.today() + timedelta(days=30),
+    )  # fmt: skip
+    handle = await env["client"].start_workflow(
+        InboundDocumentWorkflow.run, InboundInput(item_id=done.item_id),
+        id=inbound_workflow_id(done.item_id), task_queue=env["task_queue"],
+    )  # fmt: skip
+    await until_inbound(handle, lambda p: p.state == "waiting")
+    row = await item_row(env, done.item_id)
+    reports = json.loads(row["metadata"])["reports"]
+    assert reports and "future" in reports[0]["error"]
+    assert reports[0]["hold_id"] is None
+    assert row["status"] == "proposed"
+    await handle.terminate("test done")
+
+
 async def test_an_unreadable_scan_is_never_sent_to_the_model(env: dict[str, Any]) -> None:
     handle, item_id = await ingest(env, "edge/unreadable_scan.pdf")
     row = await item_row(env, item_id)

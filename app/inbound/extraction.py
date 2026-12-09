@@ -17,6 +17,12 @@ from app.inbound.contracts import Citation, InboundExtraction
 from app.inbound.types import DATE_FIELDS, DOCUMENT_TYPES, FIELD_VALUES
 
 UNREADABLE = "other_or_unreadable"
+MIN_TEXT_CHARS = 20  # a page with less has no text layer (a blank back, or a scan)
+
+
+def text_pages(pages: list[str]) -> list[tuple[int, str]]:
+    """Pages a model can read, numbered as in the document. A short page is left out."""
+    return [(i, text) for i, text in enumerate(pages, 1) if len(text) >= MIN_TEXT_CHARS]
 
 
 # Typographic quotes and dashes compare equal to their plain forms.

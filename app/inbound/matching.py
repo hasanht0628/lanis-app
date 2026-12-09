@@ -27,6 +27,19 @@ def compact(text: str | None) -> str:
     return re.sub(r"[^0-9a-z]", "", (text or "").casefold())
 
 
+def reference_keys(identifiers: list[dict[str, Any]]) -> set[str]:
+    """Our reference and account number, compacted the way the `our_reference` rule compares
+    them (punctuation and spaces ignored). The case pre-filter uses the same form, so a
+    reference written "SYN 00002" still reaches the case "SYN-00002"."""
+    keys = set()
+    for ident in identifiers:
+        if ident.get("kind") in ("our_reference", "account_number"):
+            key = compact(str(ident.get("value") or ""))
+            if key:
+                keys.add(key)
+    return keys
+
+
 def name_parts(text: str | None) -> tuple[str, str] | None:
     """(first initial, last name), from "Jordan A. Testcase" or "TESTCASE, JORDAN"."""
     raw = (text or "").casefold()

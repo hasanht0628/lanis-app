@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import sys
 from datetime import date
@@ -26,7 +27,7 @@ from sqlalchemy import select
 from temporalio.client import WorkflowUpdateFailedError
 
 from app.core.config import PROJECT_ROOT, get_settings
-from app.core.errors import LanisError
+from app.core.errors import ConflictError, LanisError
 from app.db.models import Case, IngestionItem
 from app.db.session import Database
 from app.orchestration.client import connect_temporal
@@ -83,7 +84,10 @@ async def show(db: Database, item_id: UUID) -> int:
         print(f"identifier {i['kind']} = {i['value']!r}   [p{i['citation']['page']}]")
     for r in meta.get("reports") or []:
         case = numbers.get(UUID(r["case_id"]), r["case_id"])
-        print(f"unverified {r['event_type']} on {case}: hold {r.get('hold_id')}")
+        if r.get("error"):
+            print(f"unverified {r['event_type']} on {case}: not reported ({r['error']})")
+        else:
+            print(f"unverified {r['event_type']} on {case}: hold {r.get('hold_id')}")
     for p in (proposal.get("problems") or []) + (extraction.get("problems") or []):
         print(f"problem: {p}")
     if meta.get("decision"):
@@ -105,9 +109,12 @@ async def main(args: argparse.Namespace) -> int:
                 db, settings, data=data, source=args.source, received_on=received
             )
             print(f"item {done.item_id} ({'new' if done.created else 'already ingested'})")
-            if done.created:
+            # Still `received`: the workflow never started (Temporal was down) or has not
+            # moved the item yet. A workflow that is already running is success.
+            if done.status == "received":
                 client = await connect_temporal(settings.temporal)
-                await start_inbound(client, settings.temporal, done.item_id)
+                with contextlib.suppress(ConflictError):
+                    await start_inbound(client, settings.temporal, done.item_id)
                 print(f"processing: workflow {inbound_workflow_id(done.item_id)}")
             return 0
         if args.command == "inbox":

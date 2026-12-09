@@ -13,15 +13,23 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
+from app.core.errors import PermissionDeniedError
 from app.inbound.contracts import InboundExtraction
-from app.inbound.extraction import CheckedExtraction, check_extraction
-from app.inbound.matching import CaseKey, MatchResult, address_key, match_case, same_name
+from app.inbound.extraction import CheckedExtraction, check_extraction, text_pages
+from app.inbound.matching import (
+    CaseKey,
+    MatchResult,
+    address_key,
+    match_case,
+    reference_keys,
+    same_name,
+)
 from app.inbound.proposal import build_proposal
 from app.inbound.types import DOCUMENT_TYPES, events_for
 from app.lifecycle.definition import WorkflowSpec
 from app.lifecycle.repository import DEFINITIONS_DIR
 from app.rules.repository import Rule, RuleSet, read_rule_files
-from app.services.inbound import _final_events, wait_due
+from app.services.inbound import _final_events, _require_event_roles, wait_due
 from tests.support.intake_fixtures import RULES_DIR
 
 SPECS = {r["rule_key"]: r for r in read_rule_files(RULES_DIR)}
@@ -96,6 +104,31 @@ def test_low_confidence_needs_a_reason() -> None:
     assert checked.unsure_reason == "the agent gave no reason"
 
 
+def test_a_blank_page_is_left_out_and_the_rest_keeps_its_page_number() -> None:
+    pages = [PAGE, "", "x" * 19, PAGE]
+    assert [i for i, _ in text_pages(pages)] == [1, 4]
+    assert text_pages(["", "short"]) == []
+    from app.agents.inbound_document.agent import build_document_prompt
+
+    prompt = build_document_prompt(pages)
+    assert '"page": 1' in prompt and '"page": 4' in prompt
+    assert '"page": 2' not in prompt and '"page": 3' not in prompt
+
+
+def test_the_last_attempt_keeps_a_bad_citation_for_the_checker() -> None:
+    from pydantic_ai import ModelRetry
+
+    from app.agents.inbound_document.agent import quotes_must_be_on_their_pages
+
+    bad = output(fields=[{"name": "disputes", "value": ["amount"],
+                          "citation": cite("not on the page")}])  # fmt: skip
+    ctx = SimpleNamespace(deps=SimpleNamespace(pages=(PAGE,)), last_attempt=False)
+    with pytest.raises(ModelRetry):
+        quotes_must_be_on_their_pages(ctx, bad)  # type: ignore[arg-type]
+    ctx.last_attempt = True
+    assert quotes_must_be_on_their_pages(ctx, bad) is bad  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------- matching (D78)
 
 JORDAN = CaseKey(uuid4(), "SYN-00002", "active", ("2026 CVF 000123",), ("SYN-NORTHWIND-0002",),
@@ -154,6 +187,15 @@ def test_a_stronger_identifier_wins_over_the_same_consumers_other_cases() -> Non
     )  # fmt: skip
     assert (found.status, found.case_id) == ("matched", JORDAN.case_id)  # SYN-00007 also fits
     assert [c["case_number"] for c in found.candidates] == ["SYN-00002"]
+
+
+def test_a_reference_written_with_spaces_still_selects_the_case() -> None:
+    assert reference_keys([{"kind": "our_reference", "value": "SYN 00002"}]) == {"syn00002"}
+    assert "syn00002" in reference_keys([{"kind": "account_number", "value": "SYN00002"}])
+    assert reference_keys([{"kind": "name", "value": "SYN-00002"}]) == set()
+    # The pre-filter and the rule use the same compacted form.
+    found = match_case(ids(("our_reference", "SYN 00002")), KEYS, MATCHING)
+    assert found.case_id == JORDAN.case_id
 
 
 def test_names_and_addresses_normalise() -> None:
@@ -306,6 +348,42 @@ def test_confirm_keeps_the_proposal_and_correct_records_every_change() -> None:
                           "to": "cease_letter"}  # fmt: skip
     with pytest.raises(Exception, match="Not proposed for this document"):
         _final_events(item(), PROPOSAL, EXTRACTION, decision(events=["bankruptcy_notice"]))
+    filing = {
+        "document_type": "court_filing_notice",
+        "events": [
+            {
+                "event_type": "complaint_filed",
+                "occurred_on": "2026-11-18",
+                "origin": "type",
+                "details": {"court_case_number": "2026 CVF 000123", "judge": "Hon. A"},
+                "protective": False,
+            }
+        ],
+    }
+    extracted = {
+        "fields": {"judge": "Hon. A"},
+        "identifiers": [{"kind": "court_case_number", "value": "2026 CVF 000123"}],
+    }
+    final, changes = _final_events(
+        item(), filing, extracted, decision(action="correct", fields={"judge": "Hon. X"})
+    )
+    assert final[0]["details"] == {"court_case_number": "2026 CVF 000123", "judge": "Hon. X"}
+    assert changes == [{"field": "judge", "from": "Hon. A", "to": "Hon. X"}]
+    final, _changes = _final_events(
+        item(), PROPOSAL, extracted, decision(action="correct", document_type="court_filing_notice")
+    )
+    assert final[0]["event_type"] == "complaint_filed"
+    assert final[0]["details"]["court_case_number"] == "2026 CVF 000123"
+
+
+def test_rejecting_needs_the_roles_that_could_confirm() -> None:
+    events = [{"event_type": "dispute_received"}]
+    _require_event_roles({"operator"}, PLAYBOOK, events, verb="rejected")
+    with pytest.raises(PermissionDeniedError, match="dispute_received"):
+        _require_event_roles({"client_viewer"}, PLAYBOOK, events, verb="rejected")
+    with pytest.raises(PermissionDeniedError, match="nothing to report"):
+        _require_event_roles({"operator"}, PLAYBOOK, [], verb="rejected")
+    _require_event_roles({"reviewer"}, PLAYBOOK, [], verb="rejected")
 
 
 # ---------------------------------------------------------------- timing (D76, D79)
