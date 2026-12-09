@@ -26,7 +26,7 @@ from temporalio.client import WorkflowHandle, WorkflowUpdateFailedError
 from app.core.errors import PermanentBusinessError
 from app.services.approvals import submit_decision
 from app.services.documents import attach_account_document
-from app.workflows.case_lifecycle import CaseLifecycleWorkflow
+from app.workflows.case_lifecycle import CaseLifecycleWorkflow, lifecycle_workflow_id
 from app.workflows.contracts.lifecycle import (
     LifecycleInput,
     LifecycleProgress,
@@ -70,7 +70,7 @@ async def attach_media(env: dict[str, Any], target: UUID, *, bill_of_sale: bool 
 
 
 async def to_suit_readiness(
-    env: dict[str, Any], number: str = "SYN-00002", *, media: bool = True
+    env: dict[str, Any], number: str = "SYN-00002", *, media: bool = True, real_id: bool = False
 ) -> tuple[WorkflowHandle[Any, Any], UUID]:
     """The real stages 01-04, the pre-suit period run, then the real playbook at suit readiness."""
     first, target = await start(env, number)
@@ -87,7 +87,8 @@ async def to_suit_readiness(
     handle = await env["client"].start_workflow(
         CaseLifecycleWorkflow.run,
         LifecycleInput(case_id=target, stage="suit_readiness", step="readiness_check"),
-        id=f"lifecycle-test-{uuid4().hex}",
+        # real_id: `lifecycle-<case id>`, as production starts it (inbound documents find it)
+        id=lifecycle_workflow_id(target) if real_id else f"lifecycle-test-{uuid4().hex}",
         task_queue=env["task_queue"],
     )
     return handle, target
@@ -136,10 +137,10 @@ def waiting_at(step: str) -> Any:
 
 
 async def to_service(
-    env: dict[str, Any], number: str = "SYN-00002"
+    env: dict[str, Any], number: str = "SYN-00002", *, real_id: bool = False
 ) -> tuple[WorkflowHandle[Any, Any], UUID]:
     """File and report the case number dated today, the day the e-file opens that window."""
-    handle, target = await to_suit_readiness(env, number)
+    handle, target = await to_suit_readiness(env, number, real_id=real_id)
     await approve(env, handle, "attorney_suit_review")
     await approve(env, handle, "approve_complaint")  # attorney_signs: the attorney signs
     await approve(env, handle, "approve_service_instructions")
@@ -151,10 +152,10 @@ async def to_service(
 
 
 async def to_answer_period(
-    env: dict[str, Any], number: str = "SYN-00002"
+    env: dict[str, Any], number: str = "SYN-00002", *, real_id: bool = False
 ) -> tuple[WorkflowHandle[Any, Any], UUID]:
     """Serve today, so the report falls in the window the case number opened."""
-    handle, target = await to_service(env, number)
+    handle, target = await to_service(env, number, real_id=real_id)
     await report(env, handle, "service_perfected", method="certified_mail")
     return handle, target
 

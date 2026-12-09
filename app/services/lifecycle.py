@@ -423,6 +423,10 @@ async def open_hold(db: Database, params: OpenHoldInput) -> HoldRef:
             # list here rejected reporters record_event had just accepted (e.g. client_viewer).
             roles = set(params.reported_by_roles) or REPORTER_ROLES
             await _require_user(session, params.reported_by_user_id, roles, "Report")
+        if params.reuse_for_event_id is not None:  # confirming a proposal: keep its hold
+            reused = await proposal_hold(session, params.case_id, params.reuse_for_event_id)
+            if reused is not None and reused.hold_type == params.hold_type:
+                return HoldRef(id=reused.id, hold_type=reused.hold_type)
         event = _event(
             params.case_id,
             "hold.opened",
@@ -432,6 +436,11 @@ async def open_hold(db: Database, params: OpenHoldInput) -> HoldRef:
                 "event_type": params.event_type,
                 "task_id": str(params.source_task_id) if params.source_task_id else None,
                 "note": params.note,
+                **(
+                    {"reported_event_id": str(params.reported_event_id)}
+                    if params.reported_event_id
+                    else {}
+                ),
             },
             actor_type="human" if params.reported_by_user_id else "system",
             actor_id=params.reported_by_user_id,
@@ -451,6 +460,20 @@ async def open_hold(db: Database, params: OpenHoldInput) -> HoldRef:
         await session.commit()
     log.info("hold.opened", case_id=str(params.case_id), hold_type=params.hold_type)
     return HoldRef(id=hold.id, hold_type=hold.hold_type)
+
+
+async def proposal_hold(session: Any, case_id: UUID, reported_event_id: UUID) -> CaseHold | None:
+    """The ACTIVE hold a report opened (its hold.opened event names the report)."""
+    return await session.scalar(
+        select(CaseHold)
+        .join(CaseEvent, CaseEvent.id == CaseHold.source_event_id)
+        .where(
+            CaseHold.case_id == case_id,
+            CaseHold.status == "active",
+            CaseEvent.payload["reported_event_id"].astext == str(reported_event_id),
+        )
+        .limit(1)
+    )
 
 
 async def active_holds(db: Database, case_id: UUID) -> list[HoldRef]:

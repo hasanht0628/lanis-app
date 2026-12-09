@@ -740,3 +740,50 @@ rules:
       placeholder: true
       source: synthetic test data (D57) - the firm's real courts and their venue to come (O16)
       for_yale: [O16, O33]
+
+  # ------------------------------------------------------------ inbound documents (pieces 4 and 5)
+  # docs/inbound_documents.md, owner decisions D73-D82. The agent extracts; code proposes; a person
+  # verifies. These rules decide which proposals open a hold at once, how a case is matched and how
+  # long a proposal may wait.
+  - rule_key: inbound.protective
+    description: Inbound document types (and the agent's protective signals) whose event's hold opens before a person verifies - an unverified report can only make a case safer (D40, D73).
+    capability: review_inbound
+    enforcement_type: require_evidence
+    parameters:
+      types: [dispute_or_validation_request, original_creditor_request, cease_letter, attorney_representation, bankruptcy_notice, death_notice, hardship, complaint, fraud_claim, court_answer, court_counterclaim]
+      signals:
+        dispute: dispute_received
+        original_creditor: original_creditor_request
+        cease: cease_and_desist_received
+        attorney: attorney_representation
+        bankruptcy: bankruptcy_notice
+        death: death_notice
+        hardship: hardship_reported
+        complaint: complaint_received
+        fraud: fraud_reported
+        answer: answer_filed
+        counterclaim: counterclaim_filed
+      source: owner decisions D40, D73 (docs/inbound_documents.md d)
+
+  - rule_key: inbound.matching
+    description: How an inbound document is matched to a case from the identifiers it shows, in order; the first rule with candidates decides; none or several go to a person (D78).
+    capability: review_inbound
+    enforcement_type: require_evidence
+    parameters:
+      order: [court_case_number, our_reference, account_number_full, account_digits_and_name, name_and_address]
+      account_digits: 4
+      source: owner decision D78 (docs/inbound_documents.md c)
+
+  - rule_key: inbound.verification_wait
+    description: "FIRM POLICY GUESS: how long a proposal may wait for a person before it escalates - protective and court documents 1 business day, others 3, unmatched protective items the same day (D79). The hold stays."
+    capability: review_inbound
+    enforcement_type: require_evidence
+    parameters:
+      protective: {days: 1, unit: business_days}
+      court: {days: 1, unit: business_days}
+      other: {days: 3, unit: business_days}
+      unmatched_protective: {days: 0, unit: business_days}
+      calendar: calendar.us_federal_holidays
+      source: owner decision D79 - firm policy, no legal source
+      needs_attorney_confirmation: true
+      for_yale: [O34]

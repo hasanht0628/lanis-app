@@ -81,6 +81,16 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | D70 | C03 after a refusal prints the clerk's ordinary-mail date from the `service_refused` report's `ordinary_mail_on` detail (refused without it); the C02 re-issue says, factually, when certified mail came back unclaimed; before the clerk's filing date, documents filed with the complaint print the filing day (D59) | build, 2026-11-26 | field map, docs/litigation.md d |
 | D71 | Default judgment order: fresh DMDC check -> the reviewer's approval -> the defendant-contact check -> C04, C05, C06 (each approved) -> the amount check -> SCRA still fresh right before filing (stale: re-check, re-review, rebuild) -> file | build, 2026-11-26 | playbook |
 | D72 | `judgments.interest_rate` stores the rate as a fraction (5% -> 0.05); the text reported stays in `metadata` | build, 2026-11-26 | |
+| D73 | Inbound documents: hardship is protective too - its hold opens before verification, like dispute, original-creditor request, cease, attorney representation, bankruptcy, death, fraud, complaint, answer and counterclaim | owner, 2026-11-26 | docs/inbound_documents.md Q1 |
+| D74 | **An agent's report is never verified**, whatever the event's `needs_verification` says (that flag keeps its meaning for vendor feeds). Refines D35 | owner, 2026-11-26 | Q2 |
+| D75 | **Only a verified report routes a case**, for every hold (bankruptcy -> closing review only after verification); an unverified report still opens its hold at once (D40). Generalises D44 | owner, 2026-11-26 | Q3 |
+| D76 | The received date is recorded at ingest (`ingestion_items.physical_received_at`), never at verification. Consumer mail counts from that date (D38); court notices from the date the document shows; both are kept | owner, 2026-11-26 | Q4 |
+| D77 | Extra inbound types: `returned_mail` -> `mail_returned`, `court_filing_notice` -> `complaint_filed`; an answer with a counterclaim proposes both events. A verified returned mail fails the suit-readiness "not returned" check and flags the consumer's address (the notice pre-print check then fails) | owner, 2026-11-26 | Q5 |
+| D78 | Matching rules in order: court case number, our reference, full account number, last 4 digits + name, name + address. Several candidates or disagreeing identifiers: the protective hold opens on **every** candidate case; no match: top of the queue with a same-day escalation | owner, 2026-11-26 | Q6 |
+| D79 | Verification wait (`inbound.verification_wait`, firm policy, marked for confirmation): protective and court documents 1 business day, others 3, unmatched protective items the same day; on elapse escalate, the hold stays | owner, 2026-11-26 | Q7 |
+| D80 | Rejecting a proposal (or confirming it on another candidate case) releases the holds it opened only as the hold's `release_roles` allow; otherwise the rejection is recorded and an attorney task releases them | owner, 2026-11-26 | Q8 |
+| D81 | Synthetic inbound set: letters and court notices rendered by Gotenberg, plus about 10 PDFs copied from the synthetic account-document dataset; low confidence only marks an item in the queue and never suppresses a protective hold (signals win); one Temporal workflow per item | owner, 2026-11-26 | Q9-Q11 |
+| D82 | `make eval-inbound` (live, synthetic only) runs before each merge and on any prompt or model change; any safety miss fails it | owner, 2026-11-26 | Q12 |
 
 ## Open
 
@@ -118,6 +128,7 @@ field comes from where). Started 2026-11-25. When an open item is decided, move 
 | O31 | Every hold that stops contacting the consumer (bankruptcy, deceased, litigious, represented, client recall, complaint, fraud, hardship) also stops a dispute response (`send_dispute_response`) - conservative default, built; confirm, especially bankruptcy (automatic stay) and represented consumers (answer their attorney instead, O26) | Yale | dispute responses on held cases |
 | O32 | Confirm the best guesses: `litigation.answer_period` (28 days, Civ.R. 12(A)(1)), `litigation.reply_to_counterclaim` (28 days + 3 for mail, Civ.R. 12(A)(2), Civ.R. 6), the counting method (Civ.R. 6(A), R.C. 1.14: exclude the first day, roll past weekends and legal holidays), and `calendar.oh_courts` (R.C. 1.14 holidays incl. Juneteenth; observed dates); then add each filing court's own closures (O16) | Yale | litigation deadlines; nothing in production until confirmed (D52) |
 | O33 | Confirm the litigation best guesses in docs/litigation.md b): suit readiness (notice, limitations incl. the borrowing statute, SCRA freshness incl. Barclays' 1 business day, account documents, venue under 15 U.S.C. 1692i), the claim (principal, contract interest), service (certified then ordinary mail, 6 months), default (Civ.R. 55(A) notice if the defendant appeared), judgment interest wording, the firm timers (D60), and the synthetic court directory. Also: filing must happen BEFORE the limitations anniversary (the check fails on the day itself); venue by the consumer's ZIP (the real test is the court's territory); C03 after a refusal (is the motion right, and which date: D70); the C02 re-issue wording; whether a payment during the answer period should keep the suit going (D54) | Yale | litigation in production (refused until confirmed, D52) |
+| O34 | Confirm the inbound verification wait (`inbound.verification_wait`, D79: 1 business day for protective and court documents, 3 for others, the same day for unmatched protective items) and whether a dispute received by mail should count from the day it was received or the day it was scanned (D76) | Yale | inbound documents in production (refused until confirmed, D52) |
 
 ## For Yale (attorney decisions, by when they are needed)
 
@@ -178,3 +189,7 @@ all of those rules until they are confirmed (D52). Added 2026-11-26.
 - O33: every litigation best guess in `docs/litigation.md` b) (`litigation.*`, `intake.sol.OH`,
   `courts.directory`), each marked in `rules/baseline_rules.yaml`; `make rules-status` lists them.
 - O32: the answer period, counterclaim reply and mail days, and the Ohio court calendar.
+
+**Inbound documents (pieces 4 and 5) - before real mail is read by the agent**
+- O34: the verification wait (D79) and the received-date rule for mail (D76).
+- Whether an attorney-representation letter's counsel details should be stored (still O8).

@@ -259,6 +259,7 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                     note=event.note,
                     details=event.details,
                     court=definition.court,
+                    confirms_event_id=event.confirms_event_id,
                 ),
                 **ACTIVITY,
             )
@@ -314,17 +315,22 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
                 note=event.note
                 if recorded is None or recorded.verified
                 else f"(unverified {event.source} report) {event.note or ''}".strip(),
+                reported_event_id=recorded.event_id if recorded else None,
+                reuse_for_event_id=event.confirms_event_id,  # a confirmation keeps one hold
             ),
             **ACTIVITY,
         )
         self._holds_version += 1
         if hold_spec.on_open is not None and self._state != "ended":
             route = parse_transition(hold_spec.on_open, spec, self._stage or spec.start_stage, None)
+            unverified = recorded is not None and not recorded.verified
             if hold_spec.returns and (
-                (recorded is not None and not recorded.verified)  # D44: only verified reports
+                unverified  # D44: only verified reports
                 or self._stage == route.stage  # already in the side stage: it answers all
             ):
                 route = None  # the hold is open (safer, D40); the case is not routed
+            elif unverified and workflow.patched("route-only-verified"):
+                route = None  # D75: no hold routes the case on an unverified report
             if route is not None:
                 self._interrupt = route
                 self._interrupt_returns = hold_spec.returns
@@ -347,7 +353,9 @@ class CaseLifecycleWorkflow(PydanticAIWorkflow):
             raise ValueError("A person reporting an event must be named")
         if spec.events[event.event_type].dated and event.occurred_on is None:
             raise ValueError(f"{event.event_type} needs occurred_on (the date it happened)")
-        problems = spec.events[event.event_type].detail_problems(event.details)
+        problems = spec.events[event.event_type].detail_problems(
+            event.details, partial=event.source != "person"
+        )
         if problems:
             raise ValueError(f"{event.event_type}: " + "; ".join(problems))
 

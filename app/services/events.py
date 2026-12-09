@@ -8,8 +8,8 @@ whether or not it opens a hold, so an await step can find it later:
 * `occurred_at` is when it really happened: for a `dated` event the reported `occurred_on`, as
   the start of that day in the case's time zone (the report time stays in `recorded_at`); for
   other events, the moment it was reported;
-* `payload.verified`: a person's report is verified. An agent or vendor report is unverified
-  until piece 5 verifies it, even when `needs_verification` is left at its default.
+* `payload.verified`: a person's report is always verified. An agent's report is never
+  verified (D74). A vendor feed is verified only when the event does not need verification.
 
 If a dated event happened on or before an elapsed deadline that was waiting for it, the result
 says so (`late_for_deadline`): the workflow escalates instead of ignoring it (D33).
@@ -19,12 +19,14 @@ Messages name ids, roles and event types only, never the note's text.
 from __future__ import annotations
 
 from datetime import datetime, time
+from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.errors import PermanentBusinessError, PermissionDeniedError
-from app.db.models import CaseEvent, User
+from app.db.models import Account, Case, CaseEvent, Consumer, User
 from app.db.session import Database
 from app.documents.case_data import case_timezone
 from app.services import litigation
@@ -52,9 +54,11 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
             actor_type, actor_id = "human", user.id
         else:
             actor_type = "agent" if params.source == "agent" else "vendor"
-        # Piece 5 is what verifies a feed. Until then a non-person report never counts as verified,
-        # so a vendor return cannot resolve an await or start a deadline on its own.
-        verified = params.source == "person"
+        # D74: an agent's report is never verified, whatever the event says; a vendor feed's
+        # only when the event does not need verification; a person's always.
+        verified = params.source == "person" or (
+            params.source == "vendor" and not params.needs_verification
+        )
         now = await session.scalar(select(func.now()))
         occurred_at = now
         if params.dated:
@@ -81,6 +85,11 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
                 "note": params.note,
                 "details": params.details,
                 "late_for_deadline": str(late.id) if late is not None else None,
+                **(
+                    {"confirms_event_id": str(params.confirms_event_id)}
+                    if params.confirms_event_id
+                    else {}
+                ),
             },
             actor_type=actor_type,
             actor_id=actor_id,
@@ -88,6 +97,10 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
         )
         event.occurred_at = occurred_at
         session.add(event)
+        if (
+            verified and params.event_type == RETURNED_MAIL
+        ):  # D77: flag the address it came back from
+            await flag_returned_address(session, params.case_id, event)
         if params.court:  # also a court_activities row; a verified one moves the lawsuit (D40)
             await litigation.record_court_event(
                 session,
@@ -114,6 +127,31 @@ async def record_event(db: Database, params: RecordEventInput) -> EventRecorded:
             )
         await session.commit()
         return _recorded(event)
+
+
+RETURNED_MAIL = "mail_returned"
+
+
+async def flag_returned_address(session: Any, case_id: UUID, event: CaseEvent) -> None:
+    """The consumer's mailing address gets `returned_mail` (when, which report); the notice
+    pre-print check refuses a flagged address until a person replaces it."""
+    case = await session.get(Case, case_id)
+    account = await session.get(Account, case.account_id) if case else None
+    consumer = await session.get(Consumer, account.consumer_id) if account else None
+    if consumer is None:
+        return
+    data = dict(consumer.contact_data or {})
+    addresses = [dict(a) for a in data.get("addresses") or [] if isinstance(a, dict)]
+    if not addresses:
+        return
+    addresses[0]["returned_mail"] = {
+        "on": event.occurred_at.date().isoformat(),
+        "event_id": str(event.id),
+    }
+    data["addresses"] = addresses
+    await session.execute(
+        update(Consumer).where(Consumer.id == consumer.id).values(contact_data=data)
+    )
 
 
 def _recorded(event: CaseEvent) -> EventRecorded:

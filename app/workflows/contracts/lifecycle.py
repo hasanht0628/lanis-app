@@ -210,6 +210,7 @@ class RecordEventInput(BaseModel):
     note: str | None = None
     details: dict[str, Any] = Field(default_factory=dict)
     court: bool = False  # also a court_activities row for the case's lawsuit
+    confirms_event_id: UUID | None = None  # the unverified proposal this report confirms
 
 
 class EventRecorded(BaseModel):
@@ -279,6 +280,8 @@ class OpenHoldInput(BaseModel):
     # Roles the event itself allows. Empty: the fixed reporter list (step-opened holds).
     reported_by_roles: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None, max_length=2000)
+    reported_event_id: UUID | None = None  # the report that opened it (named on hold.opened)
+    reuse_for_event_id: UUID | None = None  # confirming: reuse the hold that report opened
 
 
 class EscalateInput(BaseModel):
@@ -344,6 +347,9 @@ class ReportEventInput(BaseModel):
     source: Literal["person", "agent", "vendor"] = "person"
     source_reference: str | None = Field(default=None, max_length=200)  # agent run / feed item
     details: dict[str, Any] = Field(default_factory=dict)  # the event's structured fields
+    # A person confirming an inbound proposal (docs/inbound_documents.md): the proposal's
+    # unverified event, whose hold the confirmation reuses instead of opening a second one.
+    confirms_event_id: UUID | None = None
 
 
 class EventReported(BaseModel):

@@ -365,6 +365,19 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
   playbook at `suit_readiness` (`tests/integration/test_litigation.py`): skipping the 45-day
   wait on the time-skipping server would put the workflow clock 45 days ahead of the database
   clock that court-event dates use.
+* **Inbound documents** (pieces 4-5, docs/inbound_documents.md, D73-D82): `make ingest` ->
+  `ingestion_items` (encrypted file, sha256, `metadata.received_on` set at ingest) ->
+  `InboundDocumentWorkflow` (`inbound-<item id>`): pypdf text -> the `inbound_document` agent
+  (no tools; output `InboundExtraction`, every value cited page + quote, checked in
+  `app/inbound/extraction.py`) -> `match_case` (rule `inbound.matching`) -> `build_proposal`
+  (pure) -> protective events reported UNVERIFIED (source agent) to `lifecycle-<case id>` (or
+  directly when no lifecycle runs) -> a verification task -> Update `decide` (confirm / correct /
+  reject / media) or escalation (`inbound.verification_wait`). **An agent's report is never
+  verified (D74); only a verified report routes (D75)**; a confirmation names the proposal
+  (`confirms_event_id`) and reuses its hold. Everything is recorded in `ingestion_items.metadata`
+  (`extraction`, `proposal`, `reports`, `decision`), the task, and case events. Tests use the
+  oracle fake agent (`tests/support/fake_inbound_agent.py`); `make eval-inbound` is live (D82:
+  before each merge and on any prompt / model change; any safety miss fails).
 * **Rule sync guard:** `sync_rules(..., retire_missing=)` is explicit. Only the complete set
   (`make load-rules`, every `rules/*.yaml`; test helpers via `read_rule_files`) passes True and
   retires rules missing from all files; a subset sync retires nothing. A sync that would leave a
@@ -545,8 +558,9 @@ layout); 5 users `@example.com` (`attorney@` has attorney + reviewer); cases `SY
 * Not built: real vendors, browser SSO sign-in (API side is OIDC-ready), Langfuse
   (Phase 6), Bedrock, stage 05 collection activity, the contested path, post-judgment,
   stages 06-11, a real e-filing vendor / docket feed, probate/estate handling, sending to counsel,
-  mail sorting / ingestion, client/consumer memory layer (approved, schema change OK, timing
-  open), Temporal codec server for the UI, non-owner DB role in production.
-* Open decisions: `docs/case_data_decisions.md` (open table + "For Yale", up to O33).
+  OCR for scanned mail, a mailbox / docket-feed connector (ingest is manual), client/consumer
+  memory layer (approved, schema change OK, timing open), Temporal codec server for the UI,
+  non-owner DB role in production.
+* Open decisions: `docs/case_data_decisions.md` (open table + "For Yale", up to O34).
 * Open owner questions: separate hold types for an old unverified dispute (test file: blocks suit
   only) vs a dispute received after the notice (map: stop collection).
