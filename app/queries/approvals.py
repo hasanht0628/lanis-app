@@ -175,7 +175,9 @@ async def _documents(session: AsyncSession, ids: list[UUID | None]) -> dict[UUID
 
 
 async def _approver_roles(session: AsyncSession) -> dict[str, list[str]]:
-    rules = await load_rule_set(session)
+    # A listing, not a decision: unconfirmed rules must not 500 the queue. The gate still
+    # refuses them when a step actually uses one.
+    rules = await load_rule_set(session, enforce_confirmation=False)
     return {
         key: [str(r) for r in rule.parameters.get("approver_roles", [])]
         for key, rule in rules.rules.items()
